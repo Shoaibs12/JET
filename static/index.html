@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JET — Personal AI Assistant</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot" id="conn-dot"></span>
+        <span class="brand-title">J.E.T.</span>
+        <span class="brand-sub">Phase 1A Local Core</span>
+      </div>
+      <div class="topbar-center">
+        <div class="clock-time" id="clock-time">--:--:--</div>
+        <div class="clock-date" id="clock-date">---</div>
+      </div>
+      <div class="topbar-actions">
+        <span class="provider-pill" id="provider-pill">Checking providers...</span>
+        <button class="btn btn-secondary" id="toggle-settings-btn" type="button">Settings</button>
+      </div>
+    </header>
+
+    <main class="main-grid">
+      <!-- Left Panel: System Telemetry & Current Task Steps -->
+      <aside class="panel panel-left">
+        <section class="card">
+          <h2 class="card-title">System Telemetry</h2>
+          <div class="stats-grid">
+            <div class="stat-box">
+              <span class="stat-label">CPU</span>
+              <span class="stat-value" id="stat-cpu">--%</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">RAM</span>
+              <span class="stat-value" id="stat-ram">--%</span>
+              <span class="stat-sub" id="stat-ram-detail">-- / -- MB</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Battery</span>
+              <span class="stat-value" id="stat-battery">--</span>
+              <span class="stat-sub" id="stat-battery-sub">--</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">JET Core</span>
+              <span class="stat-value" id="stat-jet-ram">-- MB</span>
+              <span class="stat-sub" id="stat-vol">Vol: --</span>
+            </div>
+          </div>
+          <div class="budget-box" id="budget-box">
+            <div class="budget-row">
+              <span class="stat-label">Cloud Budget (UTC)</span>
+              <span class="budget-main" id="stat-cloud-budget">Cloud today: 0/200</span>
+            </div>
+            <div class="stat-sub" id="stat-cloud-models">20b rem: -- | 120b rem: -- | STT: 0/100</div>
+          </div>
+        </section>
+
+        <section class="card card-grow">
+          <div class="card-header-row">
+            <h2 class="card-title">Current Task Steps</h2>
+            <span class="badge" id="steps-badge">Ready</span>
+          </div>
+          <ul class="steps-list" id="steps-list">
+            <li class="step-empty">No active steps.</li>
+          </ul>
+        </section>
+      </aside>
+
+      <!-- Center: JET Turbine Orb + Controls -->
+      <section class="center-stage">
+        <div class="orb-header">
+          <div class="orb-status-row">
+            <span class="state-pill state-idle" id="state-pill">IDLE</span>
+            <span class="wake-pill wake-live" id="wake-pill" title="Hands-free local microphone wake listener">MIC LIVE</span>
+            <span class="fps-pill" id="orb-fps">-- fps · Medium</span>
+          </div>
+          <span class="step-caption" id="step-caption">All systems standby</span>
+        </div>
+
+        <div class="orb-wrap">
+          <canvas id="jet-orb" width="420" height="420" aria-label="JET Core Visualizer"></canvas>
+        </div>
+
+        <div class="confirm-banner hidden" id="confirm-banner">
+          <div class="confirm-text" id="confirm-text">Confirm action?</div>
+          <div class="confirm-actions">
+            <button class="btn btn-confirm" id="confirm-yes-btn" type="button">Yes, Proceed</button>
+            <button class="btn btn-danger" id="confirm-no-btn" type="button">No, Cancel</button>
+          </div>
+        </div>
+
+        <div class="audio-hint hidden" id="audio-hint">
+          Click anywhere once to unlock browser audio playback.
+        </div>
+
+        <div class="controls-bar">
+          <button class="btn btn-mute" id="mute-mic-btn" type="button" title="Mute or unmute always-on hands-free microphone">
+            <span class="mute-dot"></span>
+            <span id="mute-mic-label">Mute Mic</span>
+          </button>
+          <button class="btn btn-ptt" id="ptt-btn" type="button" title="Fallback Push-to-Talk (click to talk or hold Space)">
+            <span class="ptt-dot"></span>
+            <span id="ptt-label">PTT Fallback</span>
+          </button>
+          <form class="text-form" id="chat-form">
+            <input
+              type="text"
+              id="chat-input"
+              class="chat-input"
+              placeholder="Command or ask JET..."
+              autocomplete="off"
+            />
+            <button class="btn btn-primary" type="submit">Send</button>
+          </form>
+          <button class="btn btn-stop" id="stop-btn" type="button">Stop</button>
+        </div>
+      </section>
+
+      <!-- Right Panel: Transcript & Settings -->
+      <aside class="panel panel-right">
+        <section class="card card-grow" id="transcript-panel">
+          <div class="card-header-row">
+            <h2 class="card-title">Transcript</h2>
+            <span class="badge" id="voice-active-badge">en-GB-RyanNeural</span>
+          </div>
+          <div class="transcript-feed" id="transcript-feed"></div>
+        </section>
+
+        <section class="card card-grow hidden" id="settings-panel">
+          <div class="card-header-row">
+            <h2 class="card-title">Settings</h2>
+            <button class="btn btn-xs btn-secondary" id="close-settings-btn" type="button">Back to Transcript</button>
+          </div>
+
+          <div class="settings-scroll">
+            <div class="setting-group">
+              <label class="setting-label" for="voice-select">Voice &amp; Accent</label>
+              <div class="inline-row">
+                <select id="voice-select" class="input-field"></select>
+                <button class="btn btn-secondary" id="preview-voice-btn" type="button">Preview</button>
+              </div>
+            </div>
+
+            <div class="setting-group">
+              <label class="setting-label" for="speed-slider">
+                Speech Speed: <span id="speed-val">+0%</span>
+              </label>
+              <input id="speed-slider" type="range" min="-50" max="100" step="5" value="0" />
+            </div>
+
+            <div class="setting-group">
+              <label class="setting-label" for="pitch-slider">
+                Voice Pitch: <span id="pitch-val">+0Hz</span>
+              </label>
+              <input id="pitch-slider" type="range" min="-50" max="50" step="2" value="0" />
+            </div>
+
+            <div class="setting-group">
+              <div class="setting-subtitle">Personality (Unified JET Identity)</div>
+              <label class="setting-label" for="personality-select">Context Mode</label>
+              <select id="personality-select" class="input-field">
+                <option value="auto">Auto (JARVIS / FRIDAY / EDITH)</option>
+                <option value="jarvis">JARVIS (Serious Formal Butler)</option>
+                <option value="friday">FRIDAY (Warmth &amp; Dry Wit)</option>
+                <option value="edith">EDITH (Guardian &amp; Verifier)</option>
+              </select>
+              <div class="setting-group inline-two" style="margin-top: 8px;">
+                <div>
+                  <label class="setting-label" for="humour-slider">Humour <span id="humour-val">40</span>/100</label>
+                  <input id="humour-slider" type="range" min="0" max="100" step="5" value="40" />
+                </div>
+                <div>
+                  <label class="setting-label" for="formality-slider">Formality <span id="formality-val">70</span>/100</label>
+                  <input id="formality-slider" type="range" min="0" max="100" step="5" value="70" />
+                </div>
+              </div>
+              <label class="check-row" style="margin-top: 6px;">
+                <input type="checkbox" id="proactive-suggestions-toggle" checked />
+                <span>Proactive next-step suggestions</span>
+              </label>
+            </div>
+
+            <hr class="divider" />
+
+            <div class="setting-group">
+              <div class="setting-subtitle">AI Providers &amp; Routing Order</div>
+              <p class="setting-hint">
+                Rules run free first. Privacy guard keeps personal prompts, saved memory, and files off Gemini (and OpenRouter unless unlocked).
+              </p>
+              <label class="check-row">
+                <input type="checkbox" id="or-privacy-toggle" checked />
+                <span>Protect personal prompts from OpenRouter free tier (Gemini is always private-locked)</span>
+              </label>
+              <div id="providers-list" class="providers-list"></div>
+            </div>
+
+            <div class="setting-group">
+              <label class="setting-label" for="stt-mode-select">Speech-to-Text (STT)</label>
+              <select id="stt-mode-select" class="input-field">
+                <option value="auto">Auto (Local &le;3s, Cloud long/Hinglish)</option>
+                <option value="cloud">Cloud (Groq Whisper)</option>
+                <option value="local">Local (faster-whisper base)</option>
+              </select>
+            </div>
+
+            <div class="setting-group">
+              <label class="setting-label" for="orb-density-select">Quantum Core Density</label>
+              <select id="orb-density-select" class="input-field">
+                <option value="low">Low (900 particles)</option>
+                <option value="medium">Medium (1,700 particles)</option>
+                <option value="high">High (2,600 particles)</option>
+              </select>
+            </div>
+
+            <hr class="divider" />
+
+            <div class="setting-group">
+              <div class="setting-subtitle">Startup Greeting (once per boot)</div>
+              <label class="check-row">
+                <input type="checkbox" id="greeting-enabled" />
+                <span>Enable startup greeting</span>
+              </label>
+              <label class="check-row">
+                <input type="checkbox" id="briefing-enabled" />
+                <span>Include weather, battery, reminders &amp; stats briefing</span>
+              </label>
+            </div>
+
+            <div class="setting-group inline-two">
+              <div>
+                <label class="setting-label" for="address-style">Address Style</label>
+                <input id="address-style" class="input-field" type="text" placeholder="sir / Ted / boss" list="address-presets" />
+                <datalist id="address-presets">
+                  <option value="sir"></option>
+                  <option value="Ted"></option>
+                  <option value="boss"></option>
+                </datalist>
+              </div>
+              <div class="quiet-row">
+                <div>
+                  <label class="setting-label" for="quiet-start">Quiet Start</label>
+                  <input id="quiet-start" class="input-field" type="time" value="23:00" />
+                </div>
+                <div>
+                  <label class="setting-label" for="quiet-end">Quiet End</label>
+                  <input id="quiet-end" class="input-field" type="time" value="07:00" />
+                </div>
+              </div>
+            </div>
+
+            <hr class="divider" />
+
+            <div class="setting-group">
+              <div class="setting-subtitle">Weather &amp; RSS News Feeds</div>
+              <div class="inline-row" style="justify-content: space-between; align-items: center;">
+                <label class="setting-label" for="weather-city">Weather City</label>
+                <span class="badge" id="weather-coords-badge">21.15, 79.09</span>
+              </div>
+              <input id="weather-city" class="input-field" type="text" placeholder="Nagpur, Maharashtra" />
+              <div class="setting-label" style="margin-top: 4px;">News Feeds (India &amp; Tech RSS)</div>
+              <div class="news-list" id="news-feeds-list"></div>
+            </div>
+
+            <hr class="divider" />
+
+            <div class="setting-group">
+              <div class="setting-subtitle">Hands-Free Wake Listening (Local Vosk)</div>
+              <p class="setting-hint">16 kHz local microphone stream only. Nothing leaves your PC while waiting for a wake phrase.</p>
+              <label class="check-row">
+                <input type="checkbox" id="hf-muted-toggle" />
+                <span>Mute hands-free microphone (stops audio stream)</span>
+              </label>
+              <label class="check-row">
+                <input type="checkbox" id="hf-chime-toggle" />
+                <span>Soft wake confirmation chime</span>
+              </label>
+              <label class="check-row">
+                <input type="checkbox" id="hf-quiet-toggle" />
+                <span>Pause hands-free listening during quiet hours</span>
+              </label>
+              <div class="wake-list" id="wake-list"></div>
+            </div>
+
+            <hr class="divider" />
+
+            <div class="setting-group" id="sv-settings-group">
+              <div class="inline-row" style="justify-content: space-between; align-items: center;">
+                <div class="setting-subtitle">Owner Voice Verification (Local ONNX)</div>
+                <span class="badge" id="sv-status-badge">Checking...</span>
+              </div>
+              <p class="setting-hint sv-disclaimer">
+                Convenience security only — not banking-grade; recordings or similar voices may pass, and dangerous actions still ask confirmation. Voice audio is processed in RAM and never saved; only a local mathematical embedding vector is stored.
+              </p>
+
+              <label class="setting-label" for="sv-mode-select">Hands-Free Speaker Gate</label>
+              <select id="sv-mode-select" class="input-field">
+                <option value="owner_only">Owner only (default once enrolled)</option>
+                <option value="anyone">Anyone (gate disabled)</option>
+              </select>
+
+              <div class="slider-head">
+                <label class="setting-label" for="sv-threshold-slider">Cosine Similarity Threshold (Strict Default 0.62)</label>
+                <span class="slider-val" id="sv-threshold-val">0.62</span>
+              </div>
+              <input id="sv-threshold-slider" type="range" min="0.40" max="0.85" step="0.02" value="0.62" />
+
+              <div class="sv-enroll-card" id="sv-enroll-card">
+                <div class="inline-row" style="justify-content: space-between; align-items: center;">
+                  <span class="setting-label">5-Phrase Enrollment (~30s)</span>
+                  <span class="sv-progress" id="sv-enroll-progress">Phrase 1 / 5</span>
+                </div>
+                <div class="sv-phrase-box" id="sv-enroll-phrase-text">"Hey Jet, open my daily briefing"</div>
+                <div class="inline-row" style="flex-wrap: wrap;">
+                  <button class="btn btn-primary" id="sv-record-phrase-btn" type="button">Record Phrase</button>
+                  <button class="btn btn-secondary" id="sv-reenroll-btn" type="button">Re-enroll</button>
+                  <button class="btn btn-danger" id="sv-delete-btn" type="button">Delete Voiceprint</button>
+                </div>
+                <div class="setting-hint" id="sv-enroll-status"></div>
+              </div>
+            </div>
+
+            <div class="settings-footer">
+              <button class="btn btn-primary" id="save-settings-btn" type="button">Save Settings</button>
+              <span class="save-status" id="save-status"></span>
+            </div>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

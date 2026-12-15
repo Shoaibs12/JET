@@ -1,0 +1,273 @@
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8765
+  },
+  "cpu_threads": 4,
+  "models": {
+    "groq_model": "openai/gpt-oss-20b",
+    "groq_models": [
+      "openai/gpt-oss-20b",
+      "openai/gpt-oss-120b"
+    ],
+    "groq_daily_limit_per_model": 100,
+    "groq_stt_model": "whisper-large-v3-turbo",
+    "groq_stt_daily_limit": 100,
+    "stt_mode": "auto",
+    "ollama_url": "http://localhost:11434",
+    "ollama_model": "phi4-mini",
+    "ollama_num_ctx": 2048,
+    "ollama_keep_alive": "2m",
+    "local_stt_model": "base",
+    "local_stt_compute_type": "int8"
+  },
+  "providers": {
+    "order": [
+      "groq",
+      "gemini",
+      "openrouter",
+      "ollama"
+    ],
+    "privacy_filter": true,
+    "openrouter_privacy_filter": true,
+    "budget_guard_threshold": 0.8,
+    "groq": {
+      "enabled": true,
+      "models": [
+        "openai/gpt-oss-20b",
+        "openai/gpt-oss-120b"
+      ],
+      "daily_limit_per_model": 100
+    },
+    "gemini": {
+      "enabled": true,
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "models": [
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3-flash-preview"
+      ],
+      "daily_limit": 250,
+      "privacy_locked": true
+    },
+    "openrouter": {
+      "enabled": true,
+      "base_url": "https://openrouter.ai/api/v1",
+      "models": [
+        "google/gemma-4-26b-a4b-it:free",
+        "nvidia/nemotron-3.5-lightning:free",
+        "z-ai/glm-5.3:free"
+      ],
+      "daily_limit": 50
+    },
+    "ollama": {
+      "enabled": true,
+      "models": [
+        "phi4-mini"
+      ]
+    }
+  },
+  "voice": {
+    "name": "en-GB-RyanNeural",
+    "speed": "+0%",
+    "pitch": "+0Hz",
+    "available_voices": [
+      {
+        "id": "en-GB-RyanNeural",
+        "label": "Ryan (British, Jarvis-style)"
+      },
+      {
+        "id": "en-GB-ThomasNeural",
+        "label": "Thomas (British)"
+      },
+      {
+        "id": "en-IN-PrabhatNeural",
+        "label": "Prabhat (Indian English)"
+      },
+      {
+        "id": "en-US-ChristopherNeural",
+        "label": "Christopher (American)"
+      },
+      {
+        "id": "en-AU-WilliamNeural",
+        "label": "William (Australian)"
+      },
+      {
+        "id": "hi-IN-MadhurNeural",
+        "label": "Madhur (Hindi)"
+      }
+    ]
+  },
+  "personality": "formal",
+  "personality_settings": {
+    "mode": "auto",
+    "humour": 40,
+    "formality": 70,
+    "proactive_suggestions": true
+  },
+  "orb_density": "medium",
+  "wake_phrases": [
+    {
+      "phrase": "Hey Jet",
+      "enabled": true,
+      "sensitivity": 0.55
+    },
+    {
+      "phrase": "Yo Jet",
+      "enabled": true,
+      "sensitivity": 0.55
+    },
+    {
+      "phrase": "Hi Jet",
+      "enabled": true,
+      "sensitivity": 0.55
+    },
+    {
+      "phrase": "Hello Jet",
+      "enabled": true,
+      "sensitivity": 0.55
+    },
+    {
+      "phrase": "Oho Jet",
+      "enabled": true,
+      "sensitivity": 0.6
+    },
+    {
+      "phrase": "Okay Jet",
+      "enabled": true,
+      "sensitivity": 0.55
+    },
+    {
+      "phrase": "Jet wake up",
+      "enabled": true,
+      "sensitivity": 0.55
+    },
+    {
+      "phrase": "Jet",
+      "enabled": false,
+      "sensitivity": 0.45
+    }
+  ],
+  "greeting": {
+    "enabled": true,
+    "address_style": "sir",
+    "quiet_hours_start": "23:00",
+    "quiet_hours_end": "07:00",
+    "briefing_enabled": true
+  },
+  "hands_free": {
+    "enabled": true,
+    "muted": false,
+    "chime_enabled": true,
+    "pause_in_quiet_hours": true,
+    "vad_silence_sec": 1.2,
+    "max_command_sec": 30.0,
+    "no_command_timeout_sec": 5.0,
+    "conversation_window_sec": 20.0
+  },
+  "speaker_verification": {
+    "enabled": true,
+    "mode": "owner_only",
+    "threshold": 0.62,
+    "model_path": "models/speaker/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
+  },
+  "weather": {
+    "city": "Nagpur, Maharashtra",
+    "latitude": 21.1458,
+    "longitude": 79.0882,
+    "timezone": "Asia/Kolkata",
+    "cache_minutes": 30
+  },
+  "news": {
+    "feeds": [
+      {
+        "id": "the_hindu",
+        "name": "The Hindu (India)",
+        "url": "https://www.thehindu.com/news/national/feeder/default.rss",
+        "category": "india",
+        "enabled": true
+      },
+      {
+        "id": "indian_express",
+        "name": "Indian Express (India)",
+        "url": "https://indianexpress.com/feed/",
+        "category": "india",
+        "enabled": true
+      },
+      {
+        "id": "bbc_india",
+        "name": "BBC News (India)",
+        "url": "https://feeds.bbci.co.uk/news/world/asia/india/rss.xml",
+        "category": "india",
+        "enabled": true
+      },
+      {
+        "id": "toi_top",
+        "name": "Times of India",
+        "url": "https://timesofindia.indiatimes.com/rssfeedstopstories.cms",
+        "category": "india",
+        "enabled": false
+      },
+      {
+        "id": "bbc_tech",
+        "name": "BBC Technology",
+        "url": "https://feeds.bbci.co.uk/news/technology/rss.xml",
+        "category": "tech",
+        "enabled": true
+      },
+      {
+        "id": "techcrunch",
+        "name": "TechCrunch",
+        "url": "https://techcrunch.com/feed/",
+        "category": "tech",
+        "enabled": true
+      },
+      {
+        "id": "hindu_tech",
+        "name": "The Hindu (Tech)",
+        "url": "https://www.thehindu.com/sci-tech/technology/feeder/default.rss",
+        "category": "tech",
+        "enabled": false
+      },
+      {
+        "id": "the_verge",
+        "name": "The Verge",
+        "url": "https://www.theverge.com/rss/index.xml",
+        "category": "tech",
+        "enabled": false
+      }
+    ],
+    "max_items": 6
+  },
+  "allowed_folders": [
+    "~",
+    "~/Desktop",
+    "~/Documents",
+    "~/Downloads",
+    "D:\\Clips"
+  ],
+  "app_shortcuts": {
+    "notepad": "notepad.exe",
+    "calculator": "calc.exe",
+    "calc": "calc.exe",
+    "paint": "mspaint.exe",
+    "explorer": "explorer.exe",
+    "files": "explorer.exe",
+    "file explorer": "explorer.exe",
+    "task manager": "taskmgr.exe",
+    "taskmgr": "taskmgr.exe",
+    "settings": "ms-settings:",
+    "snipping tool": "ms-screenclip:",
+    "edge": "msedge.exe",
+    "microsoft edge": "msedge.exe",
+    "chrome": "chrome.exe",
+    "google chrome": "chrome.exe",
+    "firefox": "firefox.exe",
+    "vscode": "Code.exe",
+    "vs code": "Code.exe",
+    "visual studio code": "Code.exe",
+    "spotify": "spotify:",
+    "clock": "ms-clock:",
+    "store": "ms-windows-store:"
+  }
+}
