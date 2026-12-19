@@ -39,6 +39,15 @@ def is_local_stt_loaded() -> bool:
     return _LOCAL_STT_MODEL is not None
 
 
+def unload_local_stt_model() -> bool:
+    """Brick 7 perf hook: drop the lazy faster-whisper model to free RAM."""
+    global _LOCAL_STT_MODEL
+    with _LOCAL_STT_LOCK:
+        was_loaded = _LOCAL_STT_MODEL is not None
+        _LOCAL_STT_MODEL = None
+    return was_loaded
+
+
 def is_local_stt_installed() -> bool:
     """Return True if faster-whisper package is available in the environment."""
     return importlib.util.find_spec("faster_whisper") is not None

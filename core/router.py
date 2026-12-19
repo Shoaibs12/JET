@@ -239,6 +239,48 @@ def match_rule(text: str, session_context: SessionContext | None = None) -> Rule
         title = body[:40].strip() or "Quick Note"
         return RuleMatch(name="create_note", args={"title": title, "body": body})
 
+    # 10a. Brick 5 memory + routines (deterministic, 0 LLM calls; personal/local)
+    if re.match(r"^(?:please\s+)?forget\s+(?:it|that)[.!]*$", low):
+        return RuleMatch(name="stop", args={})
+    recall_m = re.match(
+        r"^(?:please\s+)?(?:what\s+do\s+you\s+remember|do\s+you\s+remember)"
+        r"(?:\s+about)?\s*(.*?)[.!?]*$",
+        cleaned, flags=re.IGNORECASE)
+    if recall_m:
+        return RuleMatch(name="recall_memory", args={"query": recall_m.group(1).strip()})
+    if re.match(r"^(?:please\s+)?(?:what\s+have\s+you\s+learned|show\s+(?:me\s+)?your\s+memory)[.!?]*$", low):
+        return RuleMatch(name="recall_memory", args={"query": ""})
+    remember_m = re.match(
+        r"^(?:please\s+)?remember\s+(?:that\s+|:)(.+?)[.!]*$",
+        cleaned, flags=re.IGNORECASE) or re.match(
+        r"^(?:please\s+)?remember\s+(my\s+.+?\s+is\s+.+?)[.!]*$",
+        cleaned, flags=re.IGNORECASE)
+    if remember_m:
+        return RuleMatch(name="remember_fact", args={"content": remember_m.group(1).strip()})
+    forget_m = re.match(
+        r"^(?:please\s+)?forget\s+(?:about\s+|that\s+)?(.+?)[.!]*$",
+        cleaned, flags=re.IGNORECASE)
+    if forget_m and forget_m.group(1).strip().lower() not in ("it", "that"):
+        return RuleMatch(name="forget_fact",
+                         args={"query": forget_m.group(1).strip()},
+                         confirm_required=True)
+    approve_m = re.match(
+        r"^(?:please\s+)?approve\s+(?:the\s+|my\s+)?(.+?)\s+routine[.!]*$",
+        cleaned, flags=re.IGNORECASE) or re.match(
+        r"^(?:please\s+)?approve\s+routine\s+(.+?)[.!]*$",
+        cleaned, flags=re.IGNORECASE)
+    if approve_m:
+        return RuleMatch(name="approve_routine",
+                         args={"name": approve_m.group(1).strip()},
+                         confirm_required=True)
+    run_routine_m = re.match(
+        r"^(?:please\s+)?(?:run|start|do)\s+(?:the\s+|my\s+)?(.+?)\s+routine[.!]*$",
+        cleaned, flags=re.IGNORECASE) or re.match(
+        r"^(?:please\s+)?run\s+routine\s+(.+?)[.!]*$",
+        cleaned, flags=re.IGNORECASE)
+    if run_routine_m:
+        return RuleMatch(name="run_routine", args={"name": run_routine_m.group(1).strip()})
+
     # 10b. V3.1 tab switching / targeted tab close (deterministic, 0 LLM calls)
     switch_m = re.match(
         r"^(?:please\s+)?(?:move|switch|go|jump|take me)\s+(?:to\s+)?(?:the\s+)?(.+?)\s+tab(?:\s+in\s+(brave|chrome|edge|firefox))?[.!?]*$",

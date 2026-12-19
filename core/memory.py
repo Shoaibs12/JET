@@ -97,6 +97,18 @@ class MemoryStore:
         with self._lock:
             self._conn.close()
 
+    @property
+    def db_connection(self) -> sqlite3.Connection:
+        """Shared SQLite connection for same-package stores (Brick 5 learning).
+
+        Callers must hold :attr:`db_lock` around every use.
+        """
+        return self._conn
+
+    @property
+    def db_lock(self) -> threading.RLock:
+        return self._lock
+
     # --- Messages ---
     def add_message(self, role: str, content: str, source: str = "chat") -> dict[str, Any]:
         ts = _now_iso()

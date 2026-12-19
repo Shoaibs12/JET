@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JET — First-Run Setup</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <style>
+    .setup-shell { max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }
+    .setup-card { background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 22px; margin-bottom: 18px; }
+    .setup-card h2 { margin: 0 0 6px; font-size: 1.05rem; }
+    .setup-hint { color: var(--text-dim); font-size: .88rem; margin: 0 0 14px; line-height: 1.5; }
+    .setup-field { display: block; margin-bottom: 12px; }
+    .setup-field span { display: block; font-size: .82rem; color: var(--text-dim); margin-bottom: 5px; }
+    .setup-field input { width: 100%; box-sizing: border-box; background: var(--bg-input);
+      border: 1px solid var(--border); border-radius: 8px; color: var(--text-main);
+      padding: 10px 12px; font-family: var(--font-mono); font-size: .9rem; }
+    .setup-field input:focus { outline: none; border-color: var(--border-strong); }
+    .setup-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .setup-status { font-size: .88rem; min-height: 1.2em; margin-top: 10px; }
+    .setup-status.ok { color: var(--green); }
+    .setup-status.err { color: var(--red); }
+    .key-state { font-family: var(--font-mono); font-size: .8rem; color: var(--text-dim); }
+    .key-state.present { color: var(--green); }
+  </style>
+</head>
+<body>
+  <div class="setup-shell">
+    <header style="margin-bottom:24px">
+      <span class="brand-title">J.E.T.</span>
+      <span class="brand-sub">First-Run Setup</span>
+      <p class="setup-hint" style="margin-top:10px">
+        Everything on this page stays on this PC. API keys are written only to the
+        local <code>.env</code> file and are never shown again or sent anywhere
+        except to their own provider. Leave a key blank to keep the saved one.
+      </p>
+    </header>
+
+    <section class="setup-card" id="step-keys">
+      <h2>1. AI provider keys</h2>
+      <p class="setup-hint">Groq is required (primary brain + speech). Gemini and
+        OpenRouter are optional fallbacks for non-personal chat. Save setup first (bottom), then use the Test buttons.</p>
+      <label class="setup-field"><span>Groq API key <em class="key-state" id="state-GROQ_API_KEY"></em></span>
+        <input type="password" id="key-groq" autocomplete="off" spellcheck="false" placeholder="gsk_..." /></label>
+      <label class="setup-field"><span>Gemini API key (optional) <em class="key-state" id="state-GEMINI_API_KEY"></em></span>
+        <input type="password" id="key-gemini" autocomplete="off" spellcheck="false" /></label>
+      <label class="setup-field"><span>OpenRouter API key (optional) <em class="key-state" id="state-OPENROUTER_API_KEY"></em></span>
+        <input type="password" id="key-openrouter" autocomplete="off" spellcheck="false" placeholder="sk-or-..." /></label>
+      <div class="setup-row">
+        <button class="btn btn-secondary" type="button" data-test-provider="groq">Test Groq</button>
+        <button class="btn btn-secondary" type="button" data-test-provider="gemini">Test Gemini</button>
+        <button class="btn btn-secondary" type="button" data-test-provider="openrouter">Test OpenRouter</button>
+        <button class="btn btn-secondary" type="button" data-test-provider="ollama">Test Ollama (local)</button>
+      </div>
+      <p class="setup-status" id="provider-test-status" role="status"></p>
+    </section>
+
+    <section class="setup-card" id="step-location">
+      <h2>2. Location (weather)</h2>
+      <p class="setup-hint">Used for the weather briefing. City is looked up via
+        Open-Meteo geocoding; coordinates are optional.</p>
+      <label class="setup-field"><span>City</span>
+        <input type="text" id="loc-city" autocomplete="off" placeholder="Nagpur, Maharashtra" /></label>
+      <div class="setup-row">
+        <label class="setup-field" style="flex:1"><span>Latitude (optional)</span>
+          <input type="number" step="any" id="loc-lat" /></label>
+        <label class="setup-field" style="flex:1"><span>Longitude (optional)</span>
+          <input type="number" step="any" id="loc-lon" /></label>
+        <label class="setup-field" style="flex:1"><span>Timezone</span>
+          <input type="text" id="loc-tz" autocomplete="off" placeholder="Asia/Kolkata" /></label>
+      </div>
+    </section>
+
+    <section class="setup-card" id="step-voice">
+      <h2>3. Owner voice enrollment</h2>
+      <p class="setup-hint">Teach JET your voice (5 short phrases, stored only as a
+        local voiceprint) so hands-free commands answer to you alone.</p>
+      <a class="btn btn-secondary" href="/#sv-enroll-card">Open voice enrollment in JET</a>
+    </section>
+
+    <section class="setup-card">
+      <div class="setup-row">
+        <button class="btn btn-primary" id="save-setup-btn" type="button">Save setup</button>
+        <a class="btn btn-secondary" href="/">Open JET</a>
+      </div>
+      <p class="setup-status" id="setup-status" role="status"></p>
+    </section>
+  </div>
+  <script src="/static/setup.js"></script>
+</body>
+</html>

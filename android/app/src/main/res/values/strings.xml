@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">JET</string>
+    <string name="accessibility_service_label">JET screen control</string>
+    <string name="accessibility_service_description">Lets JET read the current screen and, only after your confirmation, tap or type for you.</string>
+</resources>

@@ -58,6 +58,7 @@ from core.config import (
 )
 from core.documents import create_document_file, edit_document_file, read_document_file
 from core.memory import MemoryStore
+from core.learning_engine import LearningEngine
 from core.windows_ctrl import (
     BROWSER_PROCESS_MAP,
     build_installed_apps_index,
@@ -1865,11 +1866,14 @@ def tool_get_capabilities(_args: dict[str, Any], _memory: MemoryStore) -> dict[s
         "Apps & Windows": [],
         "Files & Documents": [],
         "Live Information": [],
+        "Memory & Learning": [],
         "System, Media & Utilities": [],
     }
-    app_names = {"open_app", "close_app", "open_url", "list_open_windows", "focus_window", "close_window", "close_tab", "switch_tab"}
+    app_names = {"open_app", "close_app", "open_url", "list_open_windows", "focus_window", "close_window", "close_tab", "switch_tab", "read_screen", "describe_screen", "take_screenshot"}
     doc_names = {"find_files", "open_file", "read_text_file", "create_document", "read_document", "edit_document", "create_note"}
     info_names = {"get_weather", "web_search", "fetch_url", "get_news"}
+    memory_names = {"remember_fact", "forget_fact", "correct_fact", "recall_memory",
+                    "propose_routine", "approve_routine", "run_routine", "offer_feedback"}
 
     for name, spec in TOOLS_REGISTRY.items():
         if name == "get_capabilities":
@@ -1881,6 +1885,8 @@ def tool_get_capabilities(_args: dict[str, Any], _memory: MemoryStore) -> dict[s
             groups["Files & Documents"].append(label)
         elif name in info_names:
             groups["Live Information"].append(label)
+        elif name in memory_names:
+            groups["Memory & Learning"].append(label)
         else:
             groups["System, Media & Utilities"].append(label)
 
@@ -1888,6 +1894,7 @@ def tool_get_capabilities(_args: dict[str, Any], _memory: MemoryStore) -> dict[s
         "No arbitrary shell/PowerShell execution",
         "No file deletion",
         "No sending emails or chat messages",
+        "Screen reading/describing always needs confirmation; sensitive screens are blocked by default",
         "File access restricted to Home, Desktop, Documents, Downloads, and D:\\Clips",
     ]
     summary_parts = [f"{k}: {', '.join(v)}" for k, v in groups.items() if v]
@@ -1902,6 +1909,22 @@ def tool_get_capabilities(_args: dict[str, Any], _memory: MemoryStore) -> dict[s
             "limitations": limitations,
         },
     }
+
+
+def _expanded_diagnostics(stats: dict[str, Any], fps_info: dict[str, Any],
+                          cfg: dict[str, Any]) -> dict[str, Any]:
+    """Brick 7: perf grading + screen/setup readiness; never raises into diagnostics."""
+    try:
+        from core.perf import build_expanded_diagnostics
+
+        fps_val = fps_info.get("fps") if isinstance(fps_info, dict) else None
+        return build_expanded_diagnostics(
+            stats=stats,
+            fps=float(fps_val) if isinstance(fps_val, (int, float)) else None,
+            density=str(cfg.get("orb_density", "medium")),
+        )
+    except Exception as exc:
+        return {"error": str(exc)}
 
 
 def tool_run_diagnostics(_args: dict[str, Any], memory: MemoryStore) -> dict[str, Any]:
@@ -2074,6 +2097,7 @@ def tool_run_diagnostics(_args: dict[str, Any], memory: MemoryStore) -> dict[str
             "system": stats,
             "fps": fps_info,
             "issues": issues,
+            "expanded": _expanded_diagnostics(stats, fps_info, cfg),
         },
     }
 
@@ -2500,6 +2524,142 @@ def rule_open_folder(folder_name: str, memory: MemoryStore) -> dict[str, Any]:
     return res
 
 
+# --- Brick 7: screen understanding tools (confirm-gated, local-first) ---
+def _foreground_window_title() -> str:
+    try:
+        wins = list_open_windows_native()
+        fg = next((w for w in wins if w.get("is_foreground")), None)
+        return str((fg or {}).get("title") or "")
+    except Exception:
+        return ""
+
+
+def tool_read_screen(args: dict[str, Any], _memory: MemoryStore) -> dict[str, Any]:
+    """Local OCR of the screen. Registry confirm_required gates this handler;
+    the image never leaves the PC and returned text is redacted."""
+    from core.screen import read_screen
+
+    return read_screen(
+        confirmed=True,  # user approved via confirm_required prompt (privacy warning shown)
+        confirm_sensitive=bool(args.get("confirm_sensitive", False)),
+        window_title=_foreground_window_title(),
+    )
+
+
+def tool_describe_screen(args: dict[str, Any], _memory: MemoryStore) -> dict[str, Any]:
+    """Describe the screen: confirmed Groq vision if configured, else local OCR summary."""
+    from core.screen import describe_screen
+
+    return describe_screen(
+        str(args.get("question", "") or "")[:500],
+        confirmed=True,  # user approved via confirm_required prompt (privacy warning shown)
+        confirm_sensitive=bool(args.get("confirm_sensitive", False)),
+        window_title=_foreground_window_title(),
+    )
+
+
+# --- Brick 5: memory + behaviour learning tools (local only, personal) ---
+def _learning(memory: MemoryStore) -> LearningEngine:
+    return LearningEngine(memory, load_config())
+
+
+def tool_remember_fact(args: dict[str, Any], memory: MemoryStore) -> dict[str, Any]:
+    res = _learning(memory).remember_fact(
+        str(args.get("content", "")),
+        title=str(args.get("title", "") or ""),
+        category=str(args.get("category", "general") or "general"),
+    )
+    if not res.get("ok"):
+        return {"ok": False, "verified": False, "message": res.get("message", "Could not remember that.")}
+    fact = res["fact"]
+    return {"ok": True, "verified": True,
+            "message": f"Remembered, sir: {fact['content']}",
+            "data": {"id": fact["id"], "title": fact["title"],
+                     "confidence": fact["confidence"], "source": fact["source"],
+                     "personal": True}}
+
+
+def tool_forget_fact(args: dict[str, Any], memory: MemoryStore) -> dict[str, Any]:
+    res = _learning(memory).forget_fact(str(args.get("query", "")))
+    return {"ok": bool(res.get("ok")), "verified": bool(res.get("ok")),
+            "message": res.get("message", "Nothing forgotten."),
+            "data": {"forgotten": res.get("forgotten", []), "personal": True}}
+
+
+def tool_correct_fact(args: dict[str, Any], memory: MemoryStore) -> dict[str, Any]:
+    res = _learning(memory).correct_fact(
+        str(args.get("query", "")), str(args.get("new_content", "")))
+    if not res.get("ok"):
+        return {"ok": False, "verified": False, "message": res.get("message", "Could not correct that.")}
+    verb = "Corrected" if res.get("corrected") else "Remembered"
+    return {"ok": True, "verified": True,
+            "message": f"{verb}, sir: {res['fact']['content']}",
+            "data": {"id": res["fact"]["id"], "corrected": bool(res.get("corrected")),
+                     "personal": True}}
+
+
+def tool_recall_memory(args: dict[str, Any], memory: MemoryStore) -> dict[str, Any]:
+    engine = _learning(memory)
+    query = str(args.get("query", "") or "").strip()
+    try:
+        limit = max(1, min(10, int(args.get("limit") or 5)))
+    except (TypeError, ValueError):
+        limit = 5
+    items = engine.search_memory(query, limit=limit)
+    if not items:
+        return {"ok": True, "verified": True,
+                "message": "I have nothing remembered about that yet, sir."
+                           if query else "I have nothing remembered yet, sir.",
+                "data": {"items": [], "personal": True}}
+    lines = [f"{i['title']}: {i['content']}" for i in items]
+    return {"ok": True, "verified": True,
+            "message": "Here is what I remember, sir: " + "; ".join(lines) + ".",
+            "data": {"items": [{"title": i["title"], "content": i["content"],
+                                "confidence": i["confidence"], "source": i["source"]}
+                               for i in items],
+                     "personal": True}}
+
+
+def tool_propose_routine(args: dict[str, Any], memory: MemoryStore) -> dict[str, Any]:
+    res = _learning(memory).propose_routine(
+        str(args.get("name", "")), args.get("steps"),
+        description=str(args.get("description", "") or ""))
+    return {"ok": bool(res.get("ok")), "verified": bool(res.get("ok")),
+            "message": res.get("message", "Could not propose that routine."),
+            "data": {"routine": res.get("routine"), "personal": True}}
+
+
+def tool_approve_routine(args: dict[str, Any], memory: MemoryStore) -> dict[str, Any]:
+    # Registry confirm_required=True is the actual user-approval gate; this
+    # handler only runs after the user confirms in the UI.
+    res = _learning(memory).approve_routine(str(args.get("name", "")))
+    return {"ok": bool(res.get("ok")), "verified": bool(res.get("ok")),
+            "message": res.get("message", "Could not approve that routine."),
+            "data": {"routine": res.get("routine"), "personal": True}}
+
+
+def tool_run_routine(args: dict[str, Any], memory: MemoryStore) -> dict[str, Any]:
+    engine = _learning(memory)
+    res = engine.run_routine(
+        str(args.get("name", "")),
+        lambda tool, step_args: execute_tool(tool, step_args, memory, source="routine"),
+    )
+    out = {"ok": bool(res.get("ok")), "verified": bool(res.get("ok")),
+           "message": res.get("message", "Routine did not run."),
+           "data": {"steps": res.get("steps", []), "personal": True}}
+    if res.get("needs_approval"):
+        out["needs_approval"] = True
+    return out
+
+
+def tool_offer_feedback(args: dict[str, Any], memory: MemoryStore) -> dict[str, Any]:
+    res = _learning(memory).record_offer_feedback(
+        str(args.get("offer_key", "")), bool(args.get("accepted")))
+    return {"ok": bool(res.get("ok")), "verified": bool(res.get("ok")),
+            "message": res.get("message", "Offer not found."),
+            "data": {"offer": res.get("offer"), "personal": True}}
+
+
 # --- Tool Registry (Strictly Whitelisted 16 LLM Tools) ---
 @dataclass(frozen=True)
 class ToolSpec:
@@ -2830,6 +2990,31 @@ TOOLS_REGISTRY: dict[str, ToolSpec] = {
         confirm_required=False,
         handler=tool_take_screenshot,
     ),
+    "read_screen": ToolSpec(
+        name="read_screen",
+        description="Read text on the user's screen via local OCR (confirm required, privacy warning; image never leaves PC; sensitive screens need confirm_sensitive after explicit user approval).",
+        parameters={
+            "type": "object",
+            "properties": {"confirm_sensitive": {"type": "boolean"}},
+            "additionalProperties": False,
+        },
+        confirm_required=True,
+        handler=tool_read_screen,
+    ),
+    "describe_screen": ToolSpec(
+        name="describe_screen",
+        description="Describe what is on the user's screen (confirm required, privacy warning; screenshot may go to configured Groq vision model, never Gemini/OpenRouter by default; sensitive screens blocked unless confirm_sensitive after explicit user approval).",
+        parameters={
+            "type": "object",
+            "properties": {
+                "question": {"type": "string", "description": "Optional focus question about the screen."},
+                "confirm_sensitive": {"type": "boolean"},
+            },
+            "additionalProperties": False,
+        },
+        confirm_required=True,
+        handler=tool_describe_screen,
+    ),
     "set_volume": ToolSpec(
         name="set_volume",
         description="Set system volume 0-100.",
@@ -2855,6 +3040,106 @@ TOOLS_REGISTRY: dict[str, ToolSpec] = {
         parameters={"type": "object", "properties": {}, "additionalProperties": False},
         confirm_required=True,
         handler=tool_lock_pc,
+    ),
+    "remember_fact": ToolSpec(
+        name="remember_fact",
+        description="Remember a personal fact/preference locally (private; never sent to Gemini/OpenRouter).",
+        parameters={
+            "type": "object",
+            "properties": {"content": {"type": "string"}, "title": {"type": "string"},
+                           "category": {"type": "string"}},
+            "required": ["content"],
+            "additionalProperties": False,
+        },
+        confirm_required=False,
+        handler=tool_remember_fact,
+    ),
+    "forget_fact": ToolSpec(
+        name="forget_fact",
+        description="Forget remembered facts matching a query (confirm required; content is erased locally).",
+        parameters={
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+        confirm_required=True,
+        handler=tool_forget_fact,
+    ),
+    "correct_fact": ToolSpec(
+        name="correct_fact",
+        description="Correct a remembered fact: query identifies it, new_content replaces it.",
+        parameters={
+            "type": "object",
+            "properties": {"query": {"type": "string"}, "new_content": {"type": "string"}},
+            "required": ["query", "new_content"],
+            "additionalProperties": False,
+        },
+        confirm_required=False,
+        handler=tool_correct_fact,
+    ),
+    "recall_memory": ToolSpec(
+        name="recall_memory",
+        description="Recall remembered personal facts matching a query (omit query for strongest memories). Private/local only.",
+        parameters={
+            "type": "object",
+            "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}},
+            "additionalProperties": False,
+        },
+        confirm_required=False,
+        handler=tool_recall_memory,
+    ),
+    "propose_routine": ToolSpec(
+        name="propose_routine",
+        description="Propose a named routine of safe tool steps. It never runs until the user approves it.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "description": {"type": "string"},
+                "steps": {"type": "array", "items": {"type": "object"}},
+            },
+            "required": ["name", "steps"],
+            "additionalProperties": False,
+        },
+        confirm_required=False,
+        handler=tool_propose_routine,
+    ),
+    "approve_routine": ToolSpec(
+        name="approve_routine",
+        description="Approve a proposed routine (confirm required: only after explicit user approval).",
+        parameters={
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+        confirm_required=True,
+        handler=tool_approve_routine,
+    ),
+    "run_routine": ToolSpec(
+        name="run_routine",
+        description="Run an approved named routine's steps. Unapproved routines never run.",
+        parameters={
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+        confirm_required=False,
+        handler=tool_run_routine,
+    ),
+    "offer_feedback": ToolSpec(
+        name="offer_feedback",
+        description="Record accept/reject for a proactive offer by offer_key; repeated rejects suppress it.",
+        parameters={
+            "type": "object",
+            "properties": {"offer_key": {"type": "string"}, "accepted": {"type": "boolean"}},
+            "required": ["offer_key", "accepted"],
+            "additionalProperties": False,
+        },
+        confirm_required=False,
+        handler=tool_offer_feedback,
     ),
 }
 

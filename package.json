@@ -1,0 +1,16 @@
+{
+  "description": "JET \u2014 local-first Jarvis-style personal AI assistant (Brick 4 Tauri shell)",
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0"
+  },
+  "name": "jet",
+  "private": true,
+  "scripts": {
+    "build": "tauri build",
+    "dev": "tauri dev",
+    "tauri": "tauri",
+    "tauri:build": "tauri build",
+    "tauri:dev": "tauri dev"
+  },
+  "version": "0.4.0"
+}

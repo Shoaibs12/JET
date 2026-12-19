@@ -44,6 +44,7 @@ from core.personality import (
     record_humour_feedback,
     select_effective_mode,
 )
+from core.learning_engine import LearningEngine
 from core.tools import bind_session_context, execute_tool, get_llm_tool_schemas, get_tool_spec
 
 MAX_TOOL_STEPS = 8
@@ -64,7 +65,25 @@ _PRIVACY_TOOL_NAMES = {
     "set_reminder",
     "list_open_windows",
     "take_screenshot",
+    # Brick 5: learned memory / routines / offers are personal, local only.
+    "remember_fact",
+    "forget_fact",
+    "correct_fact",
+    "recall_memory",
+    "propose_routine",
+    "approve_routine",
+    "run_routine",
+    "offer_feedback",
+    # Brick 7 screen tools (personal by definition).
+    "read_screen",
+    "describe_screen",
 }
+
+_MEMORY_CUE_RE = re.compile(
+    r"\b(remember|forget|recall|routine|routines|what do you know about me|"
+    r"proactive offer|offer_feedback)\b",
+    re.I,
+)
 
 
 class RateLimitTracker:
@@ -768,6 +787,16 @@ def classify_request_privacy(
                         break
         except Exception:
             pass
+        # Brick 5: explicit memory/routine language, or a clear hit on
+        # learned memory, is personal and stays off Gemini/OpenRouter.
+        if _MEMORY_CUE_RE.search(cleaned):
+            reasons.append("memory_or_routine_request")
+        else:
+            try:
+                if LearningEngine(memory, load_config()).has_relevant_memory(cleaned):
+                    reasons.append("matches_learned_memory")
+            except Exception:
+                pass
 
     return {
         "is_personal": len(reasons) > 0,
@@ -850,21 +879,35 @@ def _build_conversation_messages(
     messages: list[dict[str, Any]] = [{"role": "system", "content": build_system_prompt()}]
 
     if include_facts:
-        all_facts = memory.list_facts(limit=24)
-        relevant = _select_relevant_facts(
-            user_text,
-            all_facts,
-            session_context=session_context if include_context else None,
-            allow_single_fallback=allow_single_fallback,
-        )
-        if relevant:
-            facts_lines = [f"- {f['title']}: {str(f['content'])[:120]}" for f in relevant]
-            messages.append(
-                {
-                    "role": "system",
-                    "content": "Saved notes/facts:\n" + "\n".join(facts_lines),
-                }
+        # Brick 5: relevant learned memory (capped, marked personal). This
+        # branch only runs for the private message set; public messages are
+        # built with include_facts=False, so memory never reaches
+        # Gemini/OpenRouter.
+        memory_block = ""
+        try:
+            # Relevance-only injection (Brick 5): no single-fact fallback,
+            # so unrelated prompts carry zero personal memory.
+            memory_block = LearningEngine(memory, load_config()).recall_for_prompt(user_text)
+        except Exception:
+            memory_block = ""
+        if memory_block:
+            messages.append({"role": "system", "content": memory_block})
+        else:
+            all_facts = memory.list_facts(limit=24)
+            relevant = _select_relevant_facts(
+                user_text,
+                all_facts,
+                session_context=session_context if include_context else None,
+                allow_single_fallback=allow_single_fallback,
             )
+            if relevant:
+                facts_lines = [f"- {f['title']}: {str(f['content'])[:120]}" for f in relevant]
+                messages.append(
+                    {
+                        "role": "system",
+                        "content": "Saved notes/facts:\n" + "\n".join(facts_lines),
+                    }
+                )
 
     if include_context and session_context is not None:
         ctx_block = session_context.to_prompt_block()
@@ -1494,9 +1537,6 @@ def _ordered_providers_for_request(
     snap = get_budget_snapshot(memory)
     threshold = float(p_cfg.get("budget_guard_threshold", 0.80))
 
-    privacy_filter = bool(p_cfg.get("privacy_filter", True))
-    openrouter_privacy = bool(p_cfg.get("openrouter_privacy_filter", True))
-
     eligible: list[str] = []
     for pname in raw_order:
         if pname not in ("groq", "gemini", "openrouter", "ollama"):
@@ -1505,9 +1545,9 @@ def _ordered_providers_for_request(
         if not bool(sub.get("enabled", True)):
             continue
         # Gemini privacy rule is always strictly enforced when privacy_filter is active (default locked True)
-        if pname == "gemini" and is_personal and privacy_filter:
-            continue
-        if pname == "openrouter" and is_personal and openrouter_privacy and privacy_filter:
+        # Brick 5 hard rule: personal requests (incl. learned memory) never
+        # go to Gemini/OpenRouter, whatever the privacy toggles say.
+        if pname in ("gemini", "openrouter") and is_personal:
             continue
         eligible.append(pname)
 
@@ -1678,8 +1718,8 @@ async def run_brain(
                     )
                 )
                 extra_hdrs = {"HTTP-Referer": "http://127.0.0.1:8765", "X-Title": "JET Assistant"} if pname == "openrouter" else None
-                use_private_msgs = pname == "openrouter" and not bool(p_cfg.get("openrouter_privacy_filter", True))
-                req_msgs = private_messages if use_private_msgs else public_messages
+                # Gemini/OpenRouter only ever see the sanitized public set.
+                req_msgs = public_messages
                 o_resp, o_model, hit_429, retries_remaining, o_err = await _call_openai_compat_with_rotation(
                     provider_name=pname,
                     base_url=base_url,
@@ -1800,6 +1840,8 @@ async def run_brain(
             "tool_calls": assistant_tool_calls,
         }
         private_messages.append(assistant_msg)
+        if any(str(tc.get("name", "")) in _PRIVACY_TOOL_NAMES for tc in tool_calls):
+            session_tainted_personal = True
         if not session_tainted_personal:
             public_messages.append(dict(assistant_msg))
 
@@ -1899,16 +1941,24 @@ async def run_brain(
                             tool_res = await asyncio.to_thread(execute_tool, tool_name, args_dict, memory, "llm")
                     else:
                         tool_res = await asyncio.to_thread(execute_tool, tool_name, args_dict, memory, "llm")
-                        if not tool_res.get("ok") and tool_res.get("needs_confirmation") and tool_name in ("close_app", "close_window"):
+                        if not tool_res.get("ok") and tool_res.get("needs_confirmation") and tool_name in ("close_app", "close_window", "read_screen", "describe_screen"):
                             approved = await request_confirmation(
                                 tool_name,
                                 {**args_dict, "reason": tool_res.get("confirm_reason", "Window may have unsaved work")},
                             )
                             if approved:
+                                # Brick 7: screen tools re-run with confirm_sensitive,
+                                # window tools with confirm_unsaved (schema-checked keys only).
+                                _allowed = set(spec.parameters.get("properties", {}).keys())
+                                _retry = {**args_dict}
+                                if "confirm_unsaved" in _allowed:
+                                    _retry["confirm_unsaved"] = True
+                                if "confirm_sensitive" in _allowed:
+                                    _retry["confirm_sensitive"] = True
                                 tool_res = await asyncio.to_thread(
                                     execute_tool,
                                     tool_name,
-                                    {**args_dict, "confirm_unsaved": True},
+                                    _retry,
                                     memory,
                                     "llm",
                                 )

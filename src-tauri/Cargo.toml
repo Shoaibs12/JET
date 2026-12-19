@@ -1,0 +1,35 @@
+[package]
+name = "jet"
+version = "0.4.0"
+description = "JET — local-first Jarvis-style personal AI assistant (Brick 4 Tauri shell)"
+authors = ["JET"]
+edition = "2021"
+rust-version = "1.80"
+
+# The lib target name must differ from the bin name on Windows
+# (Tauri convention); src/main.rs just calls jet_lib::run().
+[lib]
+name = "jet_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# tray-icon: system tray (Open / Mute / Settings / Diagnostics / Quit).
+# No tokio / reqwest on purpose: the shell talks to the Python backend over
+# std TcpStream and std threads, keeping idle RAM low on the 8 GB target.
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+# Small, fast-starting shell binary; the heavy lifting is the Python sidecar.
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

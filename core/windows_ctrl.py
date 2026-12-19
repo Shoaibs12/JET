@@ -914,3 +914,226 @@ def switch_tab_native(match: str = "", browser: str = "", known_tabs: list[dict[
                         f"Tabs JET knows are open: {', '.join(known_labels) or 'none'}."),
             "data": {"known_tabs": known, "tab": tab, "seen_titles": seen,
                      "hwnd": win.get("hwnd"), "process_name": win.get("process_name")}}
+
+
+# ---- Brick 7: deeper UI Automation helpers (find / invoke / set value) ----
+# Optional backends only: pywinauto (preferred) or comtypes UIA. These helpers
+# are deliberately NOT exposed as LLM tools; they are building blocks for
+# verified, confirm-gated flows. Element roots are injectable for mocked tests.
+_UIA_SENSITIVE_NAME_CUES = ("password", "passcode", "pin", "otp", "one-time",
+                            "verification code", "cvv", "card number")
+
+
+def uia_backend_status() -> dict[str, Any]:
+    """Report which UIA backend is importable; honest on non-Windows."""
+    import importlib.util
+
+    if not IS_WINDOWS:
+        return {"available": False, "backend": None,
+                "error": "UI Automation is Windows-only; unavailable on this platform."}
+    if importlib.util.find_spec("pywinauto") is not None:
+        return {"available": True, "backend": "pywinauto", "error": None}
+    if importlib.util.find_spec("comtypes") is not None:
+        return {"available": True, "backend": "comtypes", "error": None}
+    return {"available": False, "backend": None,
+            "error": "No UIA backend installed (optional: pip install pywinauto)."}
+
+
+def _uia_element_name(el: Any) -> str:
+    for attr in ("window_text", "name", "CurrentName"):
+        try:
+            value = getattr(el, attr, None)
+            text = value() if callable(value) else value
+            if text:
+                return str(text).strip()
+        except Exception:
+            continue
+    info = getattr(el, "element_info", None)
+    return str(getattr(info, "name", "") or "").strip()
+
+
+def _uia_element_type(el: Any) -> str:
+    for attr in ("control_type", "CurrentControlType"):
+        try:
+            value = getattr(el, attr, None)
+            text = value() if callable(value) else value
+            if text:
+                return str(text)
+        except Exception:
+            continue
+    info = getattr(el, "element_info", None)
+    return str(getattr(info, "control_type", "") or "")
+
+
+def _uia_children(el: Any) -> list[Any]:
+    for attr in ("children", "descendants"):
+        fn = getattr(el, attr, None)
+        if callable(fn):
+            try:
+                kids = list(fn())
+            except Exception:
+                continue
+            if attr == "descendants":
+                return kids
+            return kids
+    return []
+
+
+def _uia_walk(root: Any, max_nodes: int = 2000) -> list[Any]:
+    """Breadth-first walk with a hard node cap (8 GB / slow-app guard)."""
+    seen: list[Any] = []
+    queue = [root]
+    while queue and len(seen) < max_nodes:
+        node = queue.pop(0)
+        seen.append(node)
+        # descendants() already flattens; only expand via children() to avoid dupes.
+        children_fn = getattr(node, "children", None)
+        if callable(children_fn):
+            try:
+                queue.extend(list(children_fn()))
+            except Exception:
+                pass
+        elif node is root:
+            queue.extend(_uia_children(node))
+    return seen
+
+
+def _uia_describe(el: Any) -> dict[str, Any]:
+    rect = None
+    try:
+        r = el.rectangle() if callable(getattr(el, "rectangle", None)) else getattr(el, "CurrentBoundingRectangle", None)
+        if r is not None:
+            rect = {"left": int(getattr(r, "left", 0)), "top": int(getattr(r, "top", 0)),
+                    "right": int(getattr(r, "right", 0)), "bottom": int(getattr(r, "bottom", 0))}
+    except Exception:
+        rect = None
+    return {"name": _uia_element_name(el), "control_type": _uia_element_type(el), "rect": rect}
+
+
+def _uia_root(window_title: str = "") -> Any:
+    """Real UIA root via pywinauto; raises RuntimeError when unavailable."""
+    status = uia_backend_status()
+    if not status["available"]:
+        raise RuntimeError(status["error"])
+    if status["backend"] == "pywinauto":
+        from pywinauto import Desktop  # optional dependency, Windows only
+
+        desktop = Desktop(backend="uia")
+        if window_title:
+            return desktop.window(title_re=f".*{re.escape(window_title)}.*")
+        return desktop
+    raise RuntimeError("comtypes UIA root search is not wired for element helpers; "
+                       "install pywinauto for find/invoke/set-value (tab selection still works).")
+
+
+def find_uia_element(name: str, *, window_title: str = "", control_type: str = "",
+                     root: Any = None, exact: bool = False) -> dict[str, Any]:
+    """Find a UI element by name (substring, case-insensitive) under a root/window."""
+    query = str(name or "").strip()
+    if not query:
+        return {"ok": False, "verified": False, "message": "Element name is required."}
+    try:
+        search_root = root if root is not None else _uia_root(window_title)
+    except Exception as exc:
+        return {"ok": False, "verified": False, "message": str(exc),
+                "data": {"uia": uia_backend_status()}}
+    q = query.lower()
+    matches: list[Any] = []
+    for el in _uia_walk(search_root):
+        el_name = _uia_element_name(el)
+        if not el_name:
+            continue
+        if control_type and control_type.lower() not in _uia_element_type(el).lower():
+            continue
+        if (el_name.lower() == q) if exact else (q in el_name.lower()):
+            matches.append(el)
+    if not matches:
+        return {"ok": False, "verified": False,
+                "message": f"No UI element matching '{query}' found"
+                           + (f" in window '{window_title}'." if window_title else "."),
+                "data": {"matches": []}}
+    # Prefer exact-name, then shortest name (closest match), like app resolution.
+    matches.sort(key=lambda e: (0 if _uia_element_name(e).lower() == q else 1,
+                                len(_uia_element_name(e))))
+    best = matches[0]
+    return {"ok": True, "verified": True,
+            "message": f"Found UI element '{_uia_element_name(best)}' ({_uia_element_type(best) or 'unknown type'}).",
+            "data": {"element": _uia_describe(best),
+                     "matches": [_uia_describe(m) for m in matches[:10]],
+                     "match_count": len(matches)},
+            "_element": best}
+
+
+def invoke_uia_element(name: str, *, window_title: str = "", control_type: str = "",
+                       root: Any = None) -> dict[str, Any]:
+    """Invoke (click/activate) a named element via its Invoke pattern when present."""
+    found = find_uia_element(name, window_title=window_title, control_type=control_type, root=root)
+    if not found.get("ok"):
+        return found
+    el = found.pop("_element", None)
+    info = found["data"]["element"]
+    try:
+        invoke = getattr(el, "invoke", None)
+        if callable(invoke):
+            invoke()
+            method = "invoke_pattern"
+        elif callable(getattr(el, "click_input", None)):
+            el.click_input()
+            method = "click_input"
+        elif callable(getattr(el, "GetCurrentPattern", None)):
+            pattern = el.GetCurrentPattern(10000)  # UIA InvokePattern
+            if not pattern:
+                raise RuntimeError("element exposes no Invoke pattern")
+            pattern.Invoke()
+            method = "uia_invoke_pattern"
+        else:
+            raise RuntimeError("element exposes no invoke/click method")
+    except Exception as exc:
+        return {"ok": False, "verified": False,
+                "message": f"Found '{info['name']}' but could not invoke it: {exc}",
+                "data": {"element": info}}
+    return {"ok": True, "verified": True, "method": method,
+            "message": f"Invoked UI element '{info['name']}'.",
+            "data": {"element": info}}
+
+
+def set_uia_element_value(name: str, value: str, *, window_title: str = "",
+                          control_type: str = "", root: Any = None) -> dict[str, Any]:
+    """Set an edit element's value. Refuses password-like fields; never echoes value."""
+    text = str(value if value is not None else "")
+    if len(text) > 2000:
+        return {"ok": False, "verified": False, "message": "Value too long (max 2000 characters)."}
+    if any(cue in str(name or "").lower() for cue in _UIA_SENSITIVE_NAME_CUES):
+        return {"ok": False, "verified": False,
+                "message": "Refused: JET does not type into password/PIN/code fields."}
+    found = find_uia_element(name, window_title=window_title, control_type=control_type, root=root)
+    if not found.get("ok"):
+        return found
+    el = found.pop("_element", None)
+    info = found["data"]["element"]
+    if any(cue in info["name"].lower() for cue in _UIA_SENSITIVE_NAME_CUES):
+        return {"ok": False, "verified": False,
+                "message": "Refused: matched element looks like a password/PIN/code field.",
+                "data": {"element": info}}
+    try:
+        if callable(getattr(el, "set_edit_text", None)):
+            el.set_edit_text(text)
+            method = "set_edit_text"
+        elif callable(getattr(el, "set_value", None)):
+            el.set_value(text)
+            method = "set_value"
+        elif callable(getattr(el, "GetCurrentPattern", None)):
+            pattern = el.GetCurrentPattern(10002)  # UIA ValuePattern
+            if not pattern:
+                raise RuntimeError("element exposes no Value pattern")
+            pattern.SetValue(text)
+            method = "uia_value_pattern"
+        else:
+            raise RuntimeError("element exposes no set-value method")
+    except Exception as exc:
+        return {"ok": False, "verified": False,
+                "message": f"Found '{info['name']}' but could not set its value: {exc}",
+                "data": {"element": info}}
+    return {"ok": True, "verified": True, "method": method,
+            "message": f"Set value of UI element '{info['name']}' ({len(text)} characters).",
+            "data": {"element": info, "value_length": len(text)}}

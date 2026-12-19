@@ -105,7 +105,7 @@ def test_humour() -> None:
 
 def test_tabs() -> None:
     print("\n== 2. Tab awareness + switch_tab ==")
-    check("switch_tab whitelisted (30 tools)", "switch_tab" in TOOLS_REGISTRY and len(TOOLS_REGISTRY) == 30)
+    check("switch_tab whitelisted (>=30 tools; Brick 7 added screen tools)", "switch_tab" in TOOLS_REGISTRY and len(TOOLS_REGISTRY) >= 30)
     ctx = SessionContext()
     for url, title in (("https://youtube.com", "YouTube - Brave"),
                        ("https://en.wikipedia.org", "Wikipedia - Brave")):

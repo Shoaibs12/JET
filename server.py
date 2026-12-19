@@ -23,7 +23,7 @@ from core.config import (
 # Enforce thread caps and load .env before initializing ML/audio modules
 init_environment()
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect  # noqa: E402
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect  # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse, Response  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 import psutil  # noqa: E402
@@ -207,10 +207,17 @@ class JetRuntime:
         fut: asyncio.Future[bool] = loop.create_future()
         self.pending_confirms[confirm_id] = fut
 
-        prompt = f"Confirm action: {tool_name.replace('_', ' ')}"
-        if args:
-            prompt += f" ({args})"
-        prompt += "?"
+        if tool_name in ("read_screen", "describe_screen"):
+            from core.screen import PRIVACY_WARNING
+
+            reason = str((args or {}).get("reason") or "")
+            prompt = (f"Confirm action: {tool_name.replace('_', ' ')}? {PRIVACY_WARNING}"
+                      + (f" {reason}" if reason else ""))
+        else:
+            prompt = f"Confirm action: {tool_name.replace('_', ' ')}"
+            if args:
+                prompt += f" ({args})"
+            prompt += "?"
 
         await self.broadcast(
             {
@@ -658,6 +665,25 @@ async def _reminder_loop(rt: JetRuntime) -> None:
         await asyncio.sleep(5.0)
 
 
+async def _learning_loop(rt: JetRuntime) -> None:
+    """Brick 5: nightly local consolidation check (no LLM, no network)."""
+    from core.learning_engine import LearningEngine
+
+    while True:
+        try:
+            engine = LearningEngine(rt.memory, load_config())
+            summary = await asyncio.to_thread(engine.maybe_run_consolidation)
+            if summary:
+                await rt.broadcast({"type": "learning_consolidation",
+                                    "patterns": summary.get("patterns", 0),
+                                    "offers": len(summary.get("offers", []))})
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            pass
+        await asyncio.sleep(900.0)  # check every 15 minutes; engine decides due-ness
+
+
 async def _stats_loop(rt: JetRuntime) -> None:
     while True:
         try:
@@ -697,6 +723,7 @@ async def lifespan(_app: FastAPI):
         asyncio.create_task(run_startup_greeting(runtime)),
         asyncio.create_task(_reminder_loop(runtime)),
         asyncio.create_task(_stats_loop(runtime)),
+        asyncio.create_task(_learning_loop(runtime)),
     ]
     try:
         yield
@@ -726,6 +753,48 @@ async def index() -> FileResponse:
     if not index_path.exists():
         raise HTTPException(status_code=404, detail="UI not found.")
     return FileResponse(str(index_path))
+
+
+def _require_localhost(request: Request) -> None:
+    """Setup writes API keys to .env: localhost callers only, always."""
+    host = request.client.host if request.client else ""
+    if host not in ("127.0.0.1", "::1", "localhost"):
+        raise HTTPException(status_code=403, detail="Setup is only available from this PC.")
+
+
+@app.get("/setup")
+async def setup_page() -> FileResponse:
+    setup_path = STATIC_DIR / "setup.html"
+    if not setup_path.exists():
+        raise HTTPException(status_code=404, detail="Setup page not found.")
+    return FileResponse(str(setup_path))
+
+
+@app.get("/api/setup/status")
+async def setup_status_api(request: Request) -> JSONResponse:
+    _require_localhost(request)
+    from core.setup import setup_status
+
+    return JSONResponse(setup_status())
+
+
+@app.post("/api/setup")
+async def setup_apply_api(request: Request, payload: dict[str, Any]) -> JSONResponse:
+    """First-run wizard save: keys -> local .env only, never echoed back."""
+    _require_localhost(request)
+    from core.setup import apply_setup
+
+    try:
+        res = await asyncio.to_thread(apply_setup, payload or {})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # Refresh provider validation so the wizard's Test buttons see new keys.
+    await asyncio.gather(
+        asyncio.to_thread(validate_groq_key_once, True),
+        asyncio.to_thread(validate_openai_compat_provider_once, "gemini", True),
+        asyncio.to_thread(validate_openai_compat_provider_once, "openrouter", True),
+    )
+    return JSONResponse(res)
 
 
 @app.get("/health")

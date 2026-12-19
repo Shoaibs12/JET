@@ -183,6 +183,22 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "formality": 70,
         "proactive_suggestions": True,
     },
+    # Brick 5 memory + behaviour learning (local only; see core/learning_engine.py)
+    "learning": {
+        "enabled": True,
+        "proactive_offers": True,
+        "nightly_hour": 2,
+        "min_pattern_support": 3,
+        "sequence_min_support": 3,
+        "decay_half_life_days": 30.0,
+        "explicit_confidence_floor": 0.6,
+        "max_recall_items": 5,
+        "max_recall_chars": 900,
+        "offer_reject_suppress_threshold": 2,
+        "offer_suppress_days": 30,
+        "action_log_window": 2000,
+        "routine_max_steps": 8,
+    },
     "orb_density": "medium",
     "wake_phrases": DEFAULT_WAKE_PHRASES,
     "greeting": {
@@ -365,6 +381,32 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return result
 
 
+def _normalize_learning_config(cfg: dict[str, Any]) -> None:
+    """Clamp Brick 5 learning settings to safe ranges (8 GB RAM, local only)."""
+    learning = cfg.setdefault("learning", copy.deepcopy(DEFAULT_CONFIG["learning"]))
+    defaults = DEFAULT_CONFIG["learning"]
+    for key in ("enabled", "proactive_offers"):
+        learning[key] = bool(learning.get(key, defaults[key]))
+    int_ranges = {
+        "nightly_hour": (0, 23), "min_pattern_support": (2, 50),
+        "sequence_min_support": (2, 50), "max_recall_items": (1, 10),
+        "max_recall_chars": (120, 4000), "offer_reject_suppress_threshold": (1, 10),
+        "offer_suppress_days": (1, 365), "action_log_window": (100, 10000),
+        "routine_max_steps": (1, 16),
+    }
+    for key, (lo, hi) in int_ranges.items():
+        try:
+            learning[key] = max(lo, min(hi, int(learning.get(key, defaults[key]))))
+        except (TypeError, ValueError):
+            learning[key] = defaults[key]
+    for key, (lo, hi) in {"decay_half_life_days": (1.0, 365.0),
+                          "explicit_confidence_floor": (0.0, 1.0)}.items():
+        try:
+            learning[key] = max(lo, min(hi, float(learning.get(key, defaults[key]))))
+        except (TypeError, ValueError):
+            learning[key] = defaults[key]
+
+
 def load_config(config_path: Path | None = None) -> dict[str, Any]:
     """Load config.json merged with defaults."""
     target = config_path or CONFIG_PATH
@@ -387,6 +429,7 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
         if merged.get("orb_density") not in ("low", "medium", "high"):
             merged["orb_density"] = "medium"
         _normalize_provider_config(merged)
+        _normalize_learning_config(merged)
         return merged
 
 
@@ -507,6 +550,14 @@ def update_config(patch: dict[str, Any], config_path: Path | None = None) -> dic
                     if pname == "ollama" and sub_cfg.get("models"):
                         cfg["models"]["ollama_model"] = sub_cfg["models"][0]
             _normalize_provider_config(cfg)
+
+        if "learning" in patch and isinstance(patch["learning"], dict):
+            lp = patch["learning"]
+            l_cfg = cfg.setdefault("learning", copy.deepcopy(DEFAULT_CONFIG["learning"]))
+            for key in DEFAULT_CONFIG["learning"]:
+                if key in lp:
+                    l_cfg[key] = lp[key]
+            _normalize_learning_config(cfg)
 
         if "orb_density" in patch and patch["orb_density"] in ("low", "medium", "high"):
             cfg["orb_density"] = patch["orb_density"]

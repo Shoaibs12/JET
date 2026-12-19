@@ -1,0 +1,59 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "security": {
+      "csp": "default-src 'self' http://127.0.0.1:8765; script-src 'self' http://127.0.0.1:8765; style-src 'self' 'unsafe-inline' http://127.0.0.1:8765; img-src 'self' data: blob: http://127.0.0.1:8765; media-src 'self' blob: data: http://127.0.0.1:8765; connect-src 'self' http://127.0.0.1:8765 ws://127.0.0.1:8765 ipc: http://ipc.localhost; font-src 'self' data:"
+    },
+    "windows": [
+      {
+        "alwaysOnTop": false,
+        "backgroundColor": "#00000000",
+        "center": true,
+        "decorations": false,
+        "focus": true,
+        "fullscreen": false,
+        "height": 800,
+        "label": "main",
+        "minHeight": 640,
+        "minWidth": 1024,
+        "resizable": true,
+        "shadow": true,
+        "skipTaskbar": false,
+        "title": "JET",
+        "transparent": true,
+        "url": "index.html",
+        "visible": false,
+        "width": 1280,
+        "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required"
+      }
+    ],
+    "withGlobalTauri": true
+  },
+  "build": {
+    "frontendDist": "../static"
+  },
+  "bundle": {
+    "active": true,
+    "category": "Utility",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/icon.ico"
+    ],
+    "longDescription": "Tauri shell for JET: boot orb greeting, draggable always-on-top mini-orb, tray controls, Ctrl+Alt+J toggle, and management of the local Python FastAPI sidecar on 127.0.0.1:8765. Requires an existing JET checkout with .venv (see docs/BRICK4-TAURI.md); the full installer arrives in Brick 7.",
+    "shortDescription": "JET \u2014 local-first personal AI assistant",
+    "targets": [
+      "nsis"
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    }
+  },
+  "identifier": "com.jet.assistant",
+  "productName": "JET",
+  "version": "0.4.0"
+}

@@ -1407,6 +1407,14 @@
 
   setOrbDensity("medium");
 
+  // Tauri mini-orb hook (Brick 4): bridge sets "low" in mini mode and
+  // restores the density this returns on expand.
+  window.__JET_SET_ORB_DENSITY__ = function (density) {
+    const previous = state.orbDensity || "medium";
+    if (density) setOrbDensity(density);
+    return previous;
+  };
+
   function sampleAudioLevels() {
     if (state.micAnalyser && state.orbState === "listening") {
       state.micAnalyser.getByteTimeDomainData(state.micWave);

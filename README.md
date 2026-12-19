@@ -6,7 +6,7 @@ JET addresses you as "sir" (configurable), answers live questions directly
 (weather/news/search fetched server-side, never "go check this page"), and
 only ever calls whitelisted tools with confirmation before dangerous actions.
 
-Current state: **Brick 3 + Fix V3.1** (see `learning.md` for the full,
+Current state: **Bricks 1-7 code-complete (Linux/mocked verification; Windows/Android live verification pending — see learning.md)** (see `learning.md` for the full,
 honest build/test history — read it before changing anything).
 
 ## Features
@@ -46,6 +46,27 @@ honest build/test history — read it before changing anything).
   page fetch, RSS news — fetched and described by JET itself.
 - **Quantum-core orb**: amber/gold Canvas particle sphere (900/1,700/2,600
   particles), state-reactive, orb-only minimal UI with slide-in details.
+- **Tauri app (Brick 4, `src-tauri/`)**: boot full orb greeting shrinking to a
+  draggable always-on-top transparent mini-orb, tray, Ctrl+Alt+J hotkey,
+  autostart, single instance, Python sidecar managed for you. Build steps and
+  the laptop verification checklist: `docs/BRICK4-TAURI.md`. Not yet compiled
+  on Windows.
+- **Memory + behaviour learning (Brick 5)**: "remember that…", "forget…",
+  "what do you remember", pattern mining from the action log (app-by-hour,
+  repeated sequences, corrections, humour), nightly local consolidation with
+  confidence/decay, proactive offers with accept/reject tuning, named routines
+  only after your approval. Personal memory never goes to Gemini/OpenRouter.
+- **Sync + Android (Brick 6)**: optional Supabase sync (`core/sync.py`),
+  AES-256-GCM client-side encryption, allowlisted collections only — never raw
+  audio, voiceprint, files or keys; disabled without credentials. Android
+  Kotlin/Compose app in `android/` (orb overlay, wake foreground service,
+  accessibility control) — sideload guide in `android/README.md`; not yet
+  compiled (needs Android Studio).
+- **Screen understanding + installer (Brick 7)**: confirm-gated
+  `read_screen`/`describe_screen` (local OCR first, sensitive-content guard,
+  images never to free-tier providers by default), UI Automation helpers,
+  performance guards for 8 GB RAM, first-run setup wizard at `/setup`,
+  installer scripts/config in `installer/` + `docs/INSTALLER.md`.
 
 ## Requirements
 
@@ -94,11 +115,15 @@ Autostart at Windows login: `.\install_autostart.bat`
 .\.venv\Scripts\python.exe test_v2.py --mock-llm # context/apps/docs/voice gate
 .\.venv\Scripts\python.exe test_handsfree.py    # wake/VAD/barge-in
 .\.venv\Scripts\python.exe test_live_data.py    # weather/search/news
+.\.venv\Scripts\python.exe test_brick4.py       # Tauri config/sidecar logic (mocked)
+.\.venv\Scripts\python.exe test_brick5.py       # memory/learning (synthetic logs)
+.\.venv\Scripts\python.exe test_brick6.py       # sync crypto/denylist + Android structure
+.\.venv\Scripts\python.exe test_brick7.py       # screen guard/UIA/perf/setup (mocked)
 ```
 
 ## Safety
 
-30 whitelisted tools only; no arbitrary shell/PowerShell, no file deletion,
+40 whitelisted tools only; no arbitrary shell/PowerShell, no file deletion,
 no sending messages/emails; file access restricted to Home/Desktop/
 Documents/Downloads/`D:\Clips`; confirmation before lock PC, document
 edits, unsaved-window closes and force-kills; max 8 tool steps per request;
@@ -106,7 +131,8 @@ every action logged to SQLite. Secrets live only in the gitignored `.env`.
 
 ## Roadmap
 
-Brick 4: Tauri app (boot full-screen orb → mini-orb overlay, tray, hotkey,
-autostart; localhost disappears). Brick 5: memory + behaviour learning.
-Brick 6: Supabase sync + Android app. Brick 7: screen understanding,
-deeper control, installer. See `learning.md`.
+All seven bricks are code-complete in the repo. Remaining is live
+verification on the target hardware: Windows compile/run of the Tauri shell
++ installer, real-room voice/humour/tab/barge-in retest, Android Studio
+build + phone test, live Supabase roundtrip, Ollama `phi4-mini` install.
+See `learning.md` section 9 for the exact checklist.

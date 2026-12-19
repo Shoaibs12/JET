@@ -105,6 +105,21 @@
     "formality": 70,
     "proactive_suggestions": true
   },
+  "learning": {
+    "enabled": true,
+    "proactive_offers": true,
+    "nightly_hour": 2,
+    "min_pattern_support": 3,
+    "sequence_min_support": 3,
+    "decay_half_life_days": 30.0,
+    "explicit_confidence_floor": 0.6,
+    "max_recall_items": 5,
+    "max_recall_chars": 900,
+    "offer_reject_suppress_threshold": 2,
+    "offer_suppress_days": 30,
+    "action_log_window": 2000,
+    "routine_max_steps": 8
+  },
   "orb_density": "medium",
   "wake_phrases": [
     {

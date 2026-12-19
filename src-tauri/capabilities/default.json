@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "description": "JET main window. The orb UI is served by the local Python backend, so the capability is scoped to that exact loopback origin (remote) plus the bundled local page. Only event listening and window dragging are exposed to JS; JET's own commands (jet_expand, jet_collapse, ...) are app commands handled in Rust. No filesystem, shell, or arbitrary network access is granted to the webview.",
+  "identifier": "default",
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging"
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:8765/*"
+    ]
+  },
+  "windows": [
+    "main"
+  ]
+}
