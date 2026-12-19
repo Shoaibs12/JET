@@ -11,12 +11,23 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 import threading
 import time
 from typing import Any, Callable
-import winreg
+import urllib.request
 
-import psutil
+try:
+    import winreg
+except ImportError:  # Linux test environment
+    winreg = None  # type: ignore
+
+try:
+    import psutil
+except ImportError:
+    psutil = None  # type: ignore
+
+IS_WINDOWS = sys.platform.startswith("win")
 
 from core.config import load_config
 
@@ -227,7 +238,7 @@ def build_installed_apps_index(force_refresh: bool = False) -> list[dict[str, st
 
     # 2. Registry App Paths (HKCU + HKLM)
     subkey_base = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
-    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+    for hive in ((winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE) if winreg else ()):
         try:
             with winreg.OpenKey(hive, subkey_base) as parent:
                 idx = 0
@@ -744,3 +755,162 @@ def close_apps_gracefully(
         "message": "; ".join(summary_items) + "." if summary_items else "Nothing closed.",
         "data": {"targets": cleaned_targets, "still_running": still_alive_names, "process_name": ", ".join(cleaned_targets)},
     }
+
+
+# ---- V3.1 browser tab switching: CDP -> UI Automation -> Ctrl+Tab cycling ----
+BROWSER_EXES = {"brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe"}
+
+
+def _title_matches_tab(window_title: str, match: str, url: str = "") -> bool:
+    from core.context import derive_tab_title, tab_matches
+    # Match against the visible title only: including the target URL in the
+    # haystack would make every window "match" (V3.1 test caught this).
+    if tab_matches({"title": window_title, "url": "", "browser": ""}, match):
+        return True
+    site = derive_tab_title(url) if url else ""
+    return bool(site and site.lower() in str(window_title or "").lower()
+                and (not match or site.lower() in match.lower() or match.lower() in site.lower()))
+
+
+def _cdp_activate_tab(match: str, url: str = "", ports=(9222, 9223, 9229)) -> dict[str, Any] | None:
+    """If a Chromium browser was launched with remote debugging, activate via CDP."""
+    import json as _json
+    for port in ports:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=0.6) as r:
+                pages = _json.loads(r.read().decode("utf-8", "ignore"))
+        except Exception:
+            continue
+        for page in pages if isinstance(pages, list) else []:
+            if page.get("type") != "page":
+                continue
+            if _title_matches_tab(str(page.get("title", "")), match, str(page.get("url", ""))) or \
+                    (url and str(page.get("url", "")).rstrip("/") == url.rstrip("/")):
+                try:
+                    urllib.request.urlopen(f"http://127.0.0.1:{port}/json/activate/{page.get('id')}", timeout=0.6).read()
+                    return {"ok": True, "verified": True, "method": "cdp",
+                            "message": f"Switched to tab '{page.get('title')}' via CDP.",
+                            "data": {"title_after": page.get("title", ""), "url": page.get("url", "")}}
+                except Exception:
+                    return None
+    return None
+
+
+def _uia_select_tab(hwnd: int, match: str, url: str = "") -> bool:
+    """Windows UI Automation: enumerate TabItem controls and select the match."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        import comtypes.client  # optional; not a hard dependency
+        uia = comtypes.client.CreateObject("UIAutomationClient.CUIAutomation")
+        root = uia.ElementFromHandle(hwnd)
+        cond = uia.CreatePropertyCondition(30003, 50019)  # ControlType == TabItem
+        items = root.FindAll(4, cond)  # TreeScope_Descendants
+        for i in range(items.Length):
+            el = items.GetElement(i)
+            name = str(el.CurrentName or "")
+            if _title_matches_tab(name, match, url):
+                pattern = el.GetCurrentPattern(10010)  # SelectionItemPattern
+                if pattern:
+                    pattern.Select()
+                    return True
+    except Exception:
+        return False
+    return False
+
+
+def switch_tab_native(match: str = "", browser: str = "", known_tabs: list[dict[str, Any]] | None = None,
+                      target_tab: dict[str, Any] | None = None,
+                      send_keys_fn: Callable[[str], bool] | None = None,
+                      list_windows_fn: Callable[[], list[dict[str, Any]]] | None = None,
+                      focus_fn: Callable[[Any], dict[str, Any]] | None = None,
+                      sleep_fn: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+    """Switch to a browser tab by title/site, verifying the foreground title.
+
+    Never claims a tracked tab does not exist merely because it is not foreground.
+    Window/key layers are injectable so the logic is testable off Windows.
+    """
+    known = list(known_tabs or [])
+    tab = target_tab or {}
+    match = str(match or tab.get("title") or "").strip()
+    url = str(tab.get("url") or "")
+    browser = str(browser or tab.get("browser") or "").strip()
+    known_labels = [f"{t.get('title')} ({t.get('browser')})" for t in known]
+
+    cdp = _cdp_activate_tab(match, url) if IS_WINDOWS else None
+    if cdp:
+        cdp["data"]["tab"] = tab
+        return cdp
+
+    list_fn = list_windows_fn or (lambda: list_open_windows_native())
+    focus = focus_fn or focus_window_native
+    try:
+        wins = list_fn()
+    except Exception as exc:
+        return {"ok": False, "verified": False,
+                "message": f"Could not inspect browser windows: {exc}. Tabs JET knows: {', '.join(known_labels) or 'none'}.",
+                "data": {"known_tabs": known}}
+    browser_wins = [w for w in wins if str(w.get("process_name", "")).lower() in BROWSER_EXES]
+    if browser:
+        named = [w for w in browser_wins if browser.lower() in str(w.get("process_name", "")).lower()
+                 or browser.lower() in str(w.get("title", "")).lower()]
+        browser_wins = named or browser_wins
+    if tab.get("hwnd"):
+        browser_wins.sort(key=lambda w: 0 if w.get("hwnd") == tab.get("hwnd") else 1)
+    if not browser_wins:
+        return {"ok": False, "verified": False,
+                "message": ("No open browser window found. Tabs JET opened earlier: "
+                            + (", ".join(known_labels) if known_labels else "none") + "."),
+                "data": {"known_tabs": known}}
+
+    win = browser_wins[0]
+    title_before = str(win.get("title", ""))
+    if _title_matches_tab(title_before, match, url):
+        focus(str(win.get("hwnd")))
+        return {"ok": True, "verified": True, "method": "already_active",
+                "message": f"The {match or title_before} tab is already active ('{title_before}').",
+                "data": {"tab": tab, "title_before": title_before, "title_after": title_before,
+                         "hwnd": win.get("hwnd"), "process_name": win.get("process_name")}}
+
+    focus_res = focus(str(win.get("hwnd")))
+    if not focus_res.get("ok"):
+        return focus_res
+    sleep_fn(0.15)
+
+    if _uia_select_tab(int(win.get("hwnd") or 0), match, url):
+        sleep_fn(0.3)
+        after = next((w for w in list_fn() if w.get("hwnd") == win.get("hwnd")), {})
+        title_after = str(after.get("title", ""))
+        if _title_matches_tab(title_after, match, url):
+            return {"ok": True, "verified": True, "method": "uia",
+                    "message": f"Switched to the {match} tab ('{title_after}').",
+                    "data": {"tab": tab, "title_before": title_before, "title_after": title_after,
+                             "hwnd": win.get("hwnd"), "process_name": win.get("process_name")}}
+
+    # Ctrl+Tab cycling with foreground-title verification.
+    if send_keys_fn is None:
+        return {"ok": False, "verified": False,
+                "message": f"Tab '{match}' is tracked but no key-sending layer is available. Known tabs: {', '.join(known_labels)}.",
+                "data": {"known_tabs": known, "tab": tab}}
+    max_cycles = max(len(known) + 2, 8)
+    seen: list[str] = [title_before]
+    for _ in range(max_cycles):
+        if not send_keys_fn("ctrl+tab"):
+            break
+        sleep_fn(0.25)
+        after = next((w for w in list_fn() if w.get("hwnd") == win.get("hwnd")), None)
+        title_after = str((after or {}).get("title", ""))
+        if title_after and title_after not in seen:
+            seen.append(title_after)
+        if _title_matches_tab(title_after, match, url):
+            return {"ok": True, "verified": True, "method": "ctrl_tab",
+                    "message": f"Switched to the {match} tab ('{title_after}').",
+                    "data": {"tab": tab, "title_before": title_before, "title_after": title_after,
+                             "hwnd": win.get("hwnd"), "process_name": win.get("process_name"), "seen_titles": seen}}
+        if title_after == title_before and len(seen) > 1:
+            break  # full cycle
+    return {"ok": False, "verified": False, "method": "ctrl_tab",
+            "message": (f"I could not bring the {match} tab forward by cycling (saw: {'; '.join(seen)}). "
+                        f"Tabs JET knows are open: {', '.join(known_labels) or 'none'}."),
+            "data": {"known_tabs": known, "tab": tab, "seen_titles": seen,
+                     "hwnd": win.get("hwnd"), "process_name": win.get("process_name")}}

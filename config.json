@@ -101,7 +101,7 @@
   "personality": "formal",
   "personality_settings": {
     "mode": "auto",
-    "humour": 40,
+    "humour": 55,
     "formality": 70,
     "proactive_suggestions": true
   },
@@ -163,7 +163,9 @@
     "vad_silence_sec": 1.2,
     "max_command_sec": 30.0,
     "no_command_timeout_sec": 5.0,
-    "conversation_window_sec": 20.0
+    "conversation_window_sec": 20.0,
+    "natural_interruption": true,
+    "natural_interruption_sensitivity": 0.55
   },
   "speaker_verification": {
     "enabled": true,

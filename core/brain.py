@@ -11,8 +11,20 @@ import time
 from typing import Any, Awaitable, Callable, Mapping
 import uuid
 
-from groq import APIStatusError, AuthenticationError, Groq, RateLimitError
-import httpx
+try:
+    from groq import APIStatusError, AuthenticationError, Groq, RateLimitError
+except ImportError:  # Linux test environment without deps
+    Groq = None  # type: ignore
+    class APIStatusError(Exception):  # type: ignore
+        pass
+    class AuthenticationError(APIStatusError):  # type: ignore
+        pass
+    class RateLimitError(APIStatusError):  # type: ignore
+        pass
+try:
+    import httpx
+except ImportError:
+    httpx = None  # type: ignore
 
 from core.config import (
     FORBIDDEN_GROQ_MODELS,
@@ -1545,6 +1557,21 @@ async def run_brain(
         memory=memory,
         session_context=session_context,
     )
+    # V3.1 diagnosis: log per-turn personality decision so humour can be tuned.
+    try:
+        memory.log_action(
+            "personality_turn",
+            {"text": user_text[:120]},
+            {"mode": mode, "allow_joke": bool(mode_meta.get("allow_joke")),
+             "humour": mode_meta.get("humour"), "casual": mode_meta.get("casual"),
+             "exchanges_since_joke": mode_meta.get("exchanges_since_joke"),
+             "required_joke_gap": mode_meta.get("required_joke_gap"),
+             "cooldown_multiplier": mode_meta.get("cooldown_multiplier"),
+             "mode_source": mode_meta.get("mode_source")},
+            success=True, source="personality",
+        )
+    except Exception:
+        pass
 
     tools_schema_nullable = get_llm_tool_schemas(nullable_optional=True)
     tools_schema_plain = get_llm_tool_schemas(nullable_optional=False)

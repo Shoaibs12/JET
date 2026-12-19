@@ -490,6 +490,14 @@
     if ($("hf-quiet-toggle")) {
       $("hf-quiet-toggle").checked = hf.pause_in_quiet_hours !== false;
     }
+    if ($("hf-natural-toggle")) {
+      $("hf-natural-toggle").checked = hf.natural_interruption !== false;
+    }
+    if ($("hf-natural-sens")) {
+      const ns = Number(hf.natural_interruption_sensitivity ?? 0.55);
+      $("hf-natural-sens").value = ns;
+      if ($("hf-natural-sens-val")) $("hf-natural-sens-val").textContent = ns.toFixed(2);
+    }
     state.micMuted = Boolean(hf.muted);
 
     const sv = cfg.speaker_verification || {};
@@ -545,7 +553,7 @@
       $("personality-select").value = ["auto", "jarvis", "friday", "edith"].includes(m) ? m : "auto";
     }
     if ($("humour-slider")) {
-      const hv = ps.humour ?? 40;
+      const hv = ps.humour ?? 55;
       $("humour-slider").value = hv;
       if ($("humour-val")) $("humour-val").textContent = String(hv);
     }
@@ -941,7 +949,7 @@
       personality: parseInt($("formality-slider")?.value || "70", 10) >= 50 ? "formal" : "casual",
       personality_settings: {
         mode: $("personality-select").value,
-        humour: parseInt($("humour-slider")?.value || "40", 10),
+        humour: parseInt($("humour-slider")?.value || "55", 10),
         formality: parseInt($("formality-slider")?.value || "70", 10),
         proactive_suggestions: $("proactive-suggestions-toggle") ? $("proactive-suggestions-toggle").checked : true,
       },
@@ -959,6 +967,8 @@
         muted: $("hf-muted-toggle") ? $("hf-muted-toggle").checked : false,
         chime_enabled: $("hf-chime-toggle") ? $("hf-chime-toggle").checked : true,
         pause_in_quiet_hours: $("hf-quiet-toggle") ? $("hf-quiet-toggle").checked : true,
+        natural_interruption: $("hf-natural-toggle") ? $("hf-natural-toggle").checked : true,
+        natural_interruption_sensitivity: parseFloat($("hf-natural-sens") ? $("hf-natural-sens").value : "0.55"),
       },
       speaker_verification: $("sv-mode-select")
         ? {

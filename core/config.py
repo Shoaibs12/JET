@@ -14,8 +14,17 @@ import threading
 from typing import Any
 from urllib.parse import quote_plus
 
-from dotenv import load_dotenv
-import httpx
+try:
+    from dotenv import load_dotenv, dotenv_values
+except ImportError:  # Linux test env without deps
+    def load_dotenv(*a, **k):
+        return False
+    def dotenv_values(*a, **k):
+        return {}
+try:
+    import httpx
+except ImportError:
+    httpx = None  # type: ignore
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 CONFIG_PATH = BASE_DIR / "config.json"
@@ -170,7 +179,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "personality": "formal",
     "personality_settings": {
         "mode": "auto",
-        "humour": 40,
+        "humour": 55,
         "formality": 70,
         "proactive_suggestions": True,
     },
@@ -192,6 +201,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_command_sec": 30.0,
         "no_command_timeout_sec": 5.0,
         "conversation_window_sec": 20.0,
+        "natural_interruption": True,
+        "natural_interruption_sensitivity": 0.55,
     },
     "speaker_verification": {
         "enabled": True,
@@ -261,29 +272,39 @@ def apply_thread_limits(max_threads: int = 4) -> None:
         os.environ[var] = cap
 
 
+def _read_env_key(name: str) -> str:
+    """Read a key with .env taking precedence over stale OS env vars (V3.1 audit fix)."""
+    try:
+        vals = dotenv_values(ENV_PATH) or {}
+        v = str(vals.get(name) or "").strip()
+        if v:
+            return v
+    except Exception:
+        pass
+    load_dotenv(ENV_PATH, override=True)
+    return os.environ.get(name, "").strip()
+
+
 def init_environment() -> None:
-    """Load .env and apply CPU thread limits without exposing secrets."""
-    load_dotenv(ENV_PATH, override=False)
+    """Load .env (.env wins over stale environment variables) and apply thread limits."""
+    load_dotenv(ENV_PATH, override=True)
     cfg = load_config()
     apply_thread_limits(cfg.get("cpu_threads", 4))
 
 
 def get_groq_api_key() -> str:
     """Return GROQ_API_KEY from environment/.env (never log or expose)."""
-    load_dotenv(ENV_PATH, override=False)
-    return os.environ.get("GROQ_API_KEY", "").strip()
+    return _read_env_key("GROQ_API_KEY")
 
 
 def get_gemini_api_key() -> str:
     """Return GEMINI_API_KEY from environment/.env (never log or expose)."""
-    load_dotenv(ENV_PATH, override=False)
-    return os.environ.get("GEMINI_API_KEY", "").strip()
+    return _read_env_key("GEMINI_API_KEY")
 
 
 def get_openrouter_api_key() -> str:
     """Return OPENROUTER_API_KEY from environment/.env (never log or expose)."""
-    load_dotenv(ENV_PATH, override=False)
-    return os.environ.get("OPENROUTER_API_KEY", "").strip()
+    return _read_env_key("OPENROUTER_API_KEY")
 
 
 def _normalize_provider_config(cfg: dict[str, Any]) -> None:
@@ -426,7 +447,7 @@ def update_config(patch: dict[str, Any], config_path: Path | None = None) -> dic
                 if patch["personality"] == "casual":
                     cfg["personality_settings"].update({"mode": "friday", "formality": 30, "humour": 75})
                 else:
-                    cfg["personality_settings"].update({"mode": "auto", "formality": 70, "humour": 40})
+                    cfg["personality_settings"].update({"mode": "auto", "formality": 70, "humour": 55})
 
         if "personality_settings" in patch and isinstance(patch["personality_settings"], dict):
             psp = patch["personality_settings"]
@@ -548,7 +569,7 @@ def update_config(patch: dict[str, Any], config_path: Path | None = None) -> dic
 
         if "hands_free" in patch and isinstance(patch["hands_free"], dict):
             hf = patch["hands_free"]
-            for bkey in ("enabled", "muted", "chime_enabled", "pause_in_quiet_hours"):
+            for bkey in ("enabled", "muted", "chime_enabled", "pause_in_quiet_hours", "natural_interruption"):
                 if bkey in hf:
                     cfg["hands_free"][bkey] = bool(hf[bkey])
             for fkey, lo, hi in (
@@ -556,6 +577,7 @@ def update_config(patch: dict[str, Any], config_path: Path | None = None) -> dic
                 ("max_command_sec", 5.0, 60.0),
                 ("no_command_timeout_sec", 2.0, 15.0),
                 ("conversation_window_sec", 5.0, 45.0),
+                ("natural_interruption_sensitivity", 0.0, 1.0),
             ):
                 if fkey in hf:
                     try:

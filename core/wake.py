@@ -19,7 +19,10 @@ import urllib.request
 import wave
 import zipfile
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:  # Linux test environment
+    np = None  # type: ignore
 
 from core.config import BASE_DIR, load_config
 from core.memory import MemoryStore
@@ -363,10 +366,70 @@ def pcm16_rms(pcm16_bytes: bytes) -> float:
     """Compute RMS amplitude on 16-bit signed PCM frames."""
     if not pcm16_bytes:
         return 0.0
-    arr = np.frombuffer(pcm16_bytes, dtype=np.int16).astype(np.float32)
-    if arr.size == 0:
+    if np is not None:
+        arr = np.frombuffer(pcm16_bytes, dtype=np.int16).astype(np.float32)
+        if arr.size == 0:
+            return 0.0
+        return float(np.sqrt(np.mean(arr * arr)))
+    import array as _array
+    import math as _math
+    samples = _array.array("h")
+    samples.frombytes(pcm16_bytes[: len(pcm16_bytes) // 2 * 2])
+    if not samples:
         return 0.0
-    return float(np.sqrt(np.mean(arr * arr)))
+    return float(_math.sqrt(sum(int(s) * int(s) for s in samples) / len(samples)))
+
+
+class NaturalBargeInDetector:
+    """V3.1: sustained owner speech over TTS interrupts without 'Jet stop'.
+
+    Pure decision logic over 100ms frame RMS values so it is testable with
+    synthetic frames. Echo guard: speech must clear the TTS echo baseline by a
+    sensitivity-scaled margin for ~300ms (3 frames); coughs/clicks (1 frame)
+    and TTS echo at baseline level never trigger.
+    """
+
+    def __init__(self, sensitivity: float = 0.55, required_frames: int = 3) -> None:
+        self.sensitivity = max(0.0, min(1.0, float(sensitivity)))
+        self.required_frames = max(2, int(required_frames))
+        self._streak = 0
+        self._streak_peak = 0.0
+        self.last_decision: dict[str, Any] = {}
+
+    def threshold(self, echo_rms: float) -> float:
+        # Higher sensitivity -> lower margin over echo. Floor keeps quiet
+        # rooms/echo tails from self-interrupting.
+        margin = 1.9 - 0.8 * self.sensitivity  # 1.9x .. 1.1x
+        floor = 900.0 - 450.0 * self.sensitivity  # 900 .. 450
+        return max(floor, float(echo_rms) * margin)
+
+    def reset(self) -> None:
+        self._streak = 0
+        self._streak_peak = 0.0
+
+    def feed(self, rms: float, echo_rms: float) -> dict[str, Any] | None:
+        """Return a decision dict when sustained speech onset is confirmed."""
+        thresh = self.threshold(echo_rms)
+        if rms >= thresh:
+            self._streak += 1
+            self._streak_peak = max(self._streak_peak, rms)
+        else:
+            if self._streak:
+                self.last_decision = {"event": "natural_barge_rejected", "reason": "too_short",
+                                      "frames": self._streak, "peak_rms": round(self._streak_peak, 1),
+                                      "threshold": round(thresh, 1), "echo_rms": round(float(echo_rms), 1)}
+            self.reset()
+            return None
+        if self._streak >= self.required_frames:
+            decision = {"event": "natural_barge_in", "frames": self._streak,
+                        "peak_rms": round(self._streak_peak, 1), "rms": round(float(rms), 1),
+                        "threshold": round(thresh, 1), "echo_rms": round(float(echo_rms), 1),
+                        "sensitivity": self.sensitivity,
+                        "onset_ms": self._streak * int(FRAME_SEC * 1000)}
+            self.last_decision = decision
+            self.reset()
+            return decision
+        return None
 
 
 def pcm16_to_wav_bytes(frames: list[bytes], sample_rate: int = SAMPLE_RATE) -> bytes:
@@ -443,7 +506,10 @@ class HandsFreeController:
 
         # VAD buffers
         self._noise_rms: float = 160.0
-        self._pre_roll: deque[bytes] = deque(maxlen=6)
+        self._pre_roll: deque[bytes] = deque(maxlen=8)  # 800ms pre-roll: first words kept
+        self._natural_detector = NaturalBargeInDetector()
+        self._natural_cooldown_until: float = 0.0
+        self.last_natural_decision: dict[str, Any] | None = None
         self._recent_rms: deque[float] = deque(maxlen=18)
         self._cmd_frames: list[bytes] = []
         self._speech_frames: int = 0
@@ -502,6 +568,9 @@ class HandsFreeController:
             "wake_count": self.wake_count,
             "false_trigger_count": self.false_trigger_count,
             "last_wake": self.last_wake,
+            "natural_interruption": bool(hf.get("natural_interruption", True)),
+            "natural_interruption_sensitivity": float(hf.get("natural_interruption_sensitivity", 0.55)),
+            "last_natural_decision": self.last_natural_decision,
             "error": self.last_error,
         }
 
@@ -629,6 +698,7 @@ class HandsFreeController:
             prev_barge = self._tts_active or self._executing_active
             if tts_active is not None:
                 if tts_active:
+                    self._natural_detector.reset()
                     self._tts_spoken_has_stop = "stop" in str(spoken_text or "").lower().split()
                 elif self._tts_active and not tts_active:
                     base_t = now_ts if now_ts is not None else time.monotonic()
@@ -753,6 +823,55 @@ class HandsFreeController:
 
             # 1. Barge-in mode during TTS / execution (detect "Jet stop", "stop", or enabled wake phrases with echo suppression)
             if self.mode == "barge_in" or self._tts_active or self._executing_active:
+                # V3.1 natural interruption: speaking over TTS stops it and the
+                # utterance itself becomes the next command (pre-roll preserved).
+                if (self._tts_active and bool(hf.get("natural_interruption", True))
+                        and now >= self._natural_cooldown_until):
+                    self._natural_detector.sensitivity = max(
+                        0.0, min(1.0, float(hf.get("natural_interruption_sensitivity", 0.55))))
+                    decision = self._natural_detector.feed(rms, self._tts_echo_rms)
+                    if decision is not None:
+                        # Owner-voice guard when enrolled: verify onset audio;
+                        # explicit rejection (other voice/TV) does not interrupt.
+                        speaker_ok = True
+                        if self.speaker_verifier is not None:
+                            try:
+                                onset_wav = pcm16_to_wav_bytes(list(self._pre_roll))
+                                ver = self.speaker_verifier.verify_audio_bytes(
+                                    onset_wav, input_format="wav", source="natural_barge_in")
+                                self.last_speaker_check = ver
+                                # Only an explicit enrolled rejection blocks; not-enrolled passes.
+                                if ver.get("enrolled") and not ver.get("accepted", True):
+                                    speaker_ok = False
+                                    decision = {**decision, "event": "natural_barge_rejected",
+                                                "reason": "speaker_rejected", "speaker": ver}
+                            except Exception:
+                                speaker_ok = True
+                        self.last_natural_decision = decision
+                        self.memory.log_action(
+                            decision["event"], decision,
+                            {"cancelled": speaker_ok, "listen_after": speaker_ok},
+                            success=speaker_ok, source="wake")
+                        if not speaker_ok:
+                            self._natural_cooldown_until = now + 1.5
+                            return {"event": "natural_barge_rejected", "decision": decision}
+                        self._tts_active = False
+                        self._executing_active = False
+                        self._tts_cooldown_until = 0.0
+                        self.conversation_active = True
+                        self.mode = "recording"  # capture utterance from pre-roll
+                        self._cmd_frames = list(self._pre_roll)
+                        self._speech_frames = decision.get("frames", 3)
+                        self._silence_frames = 0
+                        self.wake_engine.update_phrases(cfg.get("wake_phrases", []), barge_in_only=False)
+                        self.wake_engine.reset()
+                        self.on_event({"type": "state", "state": "listening",
+                                       "step": "Listening..."})
+                        self._emit_status()
+                        self.on_barge_in_stop()  # server cancels TTS/task; recording mode preserved
+                        return {"event": "natural_barge_in", "decision": decision}
+                    elif self._natural_detector.last_decision.get("event") == "natural_barge_rejected":
+                        self.last_natural_decision = self._natural_detector.last_decision
                 det = self.wake_engine.process_frame(pcm16_bytes, rms=peak_rms, timestamp=now)
                 if det and det.is_barge_in:
                     phrase_l = det.phrase.lower()
@@ -800,7 +919,7 @@ class HandsFreeController:
                     else:
                         self.on_barge_in_stop()
                     return {"event": ev_name, "phrase": det.phrase, "confidence": det.confidence}
-                if self._tts_active and rms > 0:
+                if self._tts_active and 0 < rms < self._natural_detector.threshold(self._tts_echo_rms):
                     self._tts_echo_rms = 0.90 * self._tts_echo_rms + 0.10 * min(2000.0, rms)
                 return None
 

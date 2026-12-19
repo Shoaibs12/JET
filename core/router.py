@@ -239,6 +239,25 @@ def match_rule(text: str, session_context: SessionContext | None = None) -> Rule
         title = body[:40].strip() or "Quick Note"
         return RuleMatch(name="create_note", args={"title": title, "body": body})
 
+    # 10b. V3.1 tab switching / targeted tab close (deterministic, 0 LLM calls)
+    switch_m = re.match(
+        r"^(?:please\s+)?(?:move|switch|go|jump|take me)\s+(?:to\s+)?(?:the\s+)?(.+?)\s+tab(?:\s+in\s+(brave|chrome|edge|firefox))?[.!?]*$",
+        cleaned, flags=re.IGNORECASE)
+    if switch_m:
+        args = {"match": switch_m.group(1).strip()}
+        if switch_m.group(2):
+            args["browser"] = switch_m.group(2)
+        return RuleMatch(name="switch_tab", args=args)
+    if re.match(r"^(?:please\s+)?close\s+(?:the\s+)?tab[.!?]*$", low):
+        return RuleMatch(name="close_tab", args={})
+    close_tab_m = re.match(
+        r"^(?:please\s+)?close\s+(?:the\s+)?(.+?)\s+tab(?:\s+in\s+(brave|chrome|edge|firefox))?[.!?]*$",
+        cleaned, flags=re.IGNORECASE)
+    if close_tab_m:
+        args = {"target": close_tab_m.group(1).strip()}
+        if close_tab_m.group(2):
+            args["browser"] = close_tab_m.group(2)
+        return RuleMatch(name="close_tab", args=args)
     # 11. Open <app> (strictly direct app names only; defer coreferences, ordinals, files, URLs to brain+context)
     open_m = re.match(
         r"^(?:please\s+)?(?:open|launch|start)\s+(?!https?://)(.+?)[.!]*$",
@@ -369,13 +388,15 @@ async def handle_request(
     request_confirmation: ConfirmFn,
     session_context: SessionContext | None = None,
 ) -> dict[str, Any]:
-    from core.personality import detect_mode_command, get_humour_feedback, record_humour_feedback
+    from core.personality import detect_mode_command, get_humour_feedback, prime_humour, record_humour_feedback
 
     mode_cmd = detect_mode_command(user_text)
     if mode_cmd in ("jarvis", "friday"):
         if session_context is not None:
             session_context.set_personality_override(mode_cmd)
         fb_state = get_humour_feedback(memory)
+        if mode_cmd == "friday":
+            prime_humour(memory)  # next reply visibly lightens
         if mode_cmd == "jarvis" and fb_state.get("last_reply_had_joke"):
             record_humour_feedback(memory, "negative", reason="user switched to serious mode")
         memory.log_action(

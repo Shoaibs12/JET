@@ -167,6 +167,11 @@ class JetRuntime:
 
         text = str(stt["text"]).strip()
         norm = re.sub(r"[^a-z'\s]", "", text.lower()).strip()
+        if norm in ("stop", "jet stop", "okay", "ok", "enough", "that's enough", "thats enough"):
+            # Natural interruption that was only "stop/okay/enough": wait quietly.
+            if self.hands_free:
+                self.hands_free.mark_processing_done(cancelled=False, end_conversation=False)
+            return
         if in_conversation and norm in CONVERSATION_EXIT_PHRASES:
             msg = self.memory.add_message("user", text, source="handsfree")
             await self.broadcast({"type": "transcript", "message": msg})

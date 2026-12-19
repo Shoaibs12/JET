@@ -7,6 +7,31 @@ from pathlib import Path
 import re
 import threading
 from typing import Any
+from urllib.parse import urlparse
+
+_SITE_TITLES = {"youtube": "YouTube", "wikipedia": "Wikipedia", "google": "Google", "github": "GitHub", "gmail": "Gmail", "reddit": "Reddit", "instagram": "Instagram", "twitter": "Twitter", "x": "X", "amazon": "Amazon", "chatgpt": "ChatGPT", "openai": "OpenAI", "stackoverflow": "Stack Overflow", "netflix": "Netflix", "spotify": "Spotify", "whatsapp": "WhatsApp"}
+
+
+def derive_tab_title(url: str, window_title: str = "") -> str:
+    """Best-known tab title: real window title, else site name from the URL host."""
+    wt = str(window_title or "").strip()
+    # Strip browser suffixes like " - Brave" / " - Google Chrome"
+    wt = re.sub(r"\s+-\s+(Brave|Google Chrome|Microsoft\s+Edge|Mozilla Firefox|Opera)$", "", wt).strip()
+    if wt and wt.lower() not in ("new tab", "untitled"):
+        return wt
+    host = (urlparse(str(url or "")).hostname or "").lower()
+    host = re.sub(r"^(www\.|m\.|en\.)", "", host)
+    stem = host.split(".")[0] if host else ""
+    return _SITE_TITLES.get(stem, stem.capitalize() if stem else (wt or "Tab"))
+
+
+def tab_matches(tab: dict[str, Any], match: str) -> bool:
+    m = re.sub(r"\b(the|tab|page|site|please)\b", " ", str(match or "").lower()).strip()
+    m = re.sub(r"\s+", " ", m)
+    if not m:
+        return False
+    hay = f"{tab.get('title','')} {tab.get('url','')} {tab.get('browser','')}".lower()
+    return m in hay or all(w in hay for w in m.split())
 
 
 KNOWN_APP_KEYWORDS = (
@@ -49,6 +74,8 @@ class SessionContext:
         self.last_opened_app: dict[str, Any] | None = None
         self.last_opened_apps: list[dict[str, Any]] = []
         self.last_opened_tab: dict[str, Any] | None = None
+        self.opened_tabs: list[dict[str, Any]] = []  # V3.1: every tab JET opened
+        self.active_tab_url: str = ""
         self.last_active_window: dict[str, Any] | None = None
         self.pending_question: dict[str, Any] | None = None
         self._just_requested_slot: bool = False
@@ -65,6 +92,8 @@ class SessionContext:
             self.last_opened_app = None
             self.last_opened_apps.clear()
             self.last_opened_tab = None
+            self.opened_tabs.clear()
+            self.active_tab_url = ""
             self.last_active_window = None
             self.pending_question = None
             self._just_requested_slot = False
@@ -109,6 +138,78 @@ class SessionContext:
         self.last_opened_apps.insert(0, entry)
         self.last_opened_apps = self.last_opened_apps[:8]
         self._add_entity(name)
+
+    # ---- V3.1 browser tab tracking ----
+    def register_tab(self, browser: str, url: str, title: str = "", hwnd: Any = None, process_name: str = "") -> dict[str, Any]:
+        with self._lock:
+            entry = {"browser": str(browser or "default browser"), "url": str(url or ""),
+                     "title": derive_tab_title(url, title), "hwnd": hwnd,
+                     "process_name": process_name, "opened_at": _now_hhmmss()}
+            self.opened_tabs = [t for t in self.opened_tabs
+                                if not (t["url"] == entry["url"] and t["browser"].lower() == entry["browser"].lower())]
+            self.opened_tabs.append(entry)
+            self.opened_tabs = self.opened_tabs[-12:]
+            self.last_opened_tab = dict(entry)
+            self.active_tab_url = entry["url"]
+            self._add_entity(entry["title"])
+            return dict(entry)
+
+    def resolve_tab_reference(self, match: str = "", browser: str = "") -> dict[str, Any] | None:
+        """Resolve 'the YouTube tab' / 'the other tab' / 'first tab' / 'last tab'."""
+        with self._lock:
+            tabs = [t for t in self.opened_tabs
+                    if not browser or browser.lower() in str(t.get("browser", "")).lower()
+                    or str(t.get("browser", "")).lower() in browser.lower()]
+            if not tabs:
+                return None
+            m = str(match or "").strip().lower()
+            if m in ("", "it", "that", "the tab", "current", "active"):
+                return next((dict(t) for t in tabs if t["url"] == self.active_tab_url), dict(tabs[-1]))
+            if "other" in m:
+                others = [t for t in tabs if t["url"] != self.active_tab_url]
+                return dict(others[-1]) if others else dict(tabs[-1])
+            ordinals = {"first": 0, "second": 1, "third": 2, "fourth": 3, "fifth": 4}
+            for word, idx in ordinals.items():
+                if word in m and idx < len(tabs):
+                    return dict(tabs[idx])
+            if "last" in m or "latest" in m or "recent" in m:
+                return dict(tabs[-1])
+            for t in reversed(tabs):
+                if tab_matches(t, m):
+                    return dict(t)
+            return None
+
+    def mark_tab_active(self, url: str = "", title: str = "") -> None:
+        with self._lock:
+            for t in self.opened_tabs:
+                if (url and t["url"] == url) or (title and tab_matches(t, title)):
+                    self.active_tab_url = t["url"]
+                    self.last_opened_tab = dict(t)
+                    if title:
+                        t["title"] = derive_tab_title(t["url"], title)
+                    return
+
+    def remove_tab(self, url: str = "", match: str = "", browser: str = "") -> dict[str, Any] | None:
+        with self._lock:
+            target = None
+            for t in self.opened_tabs:
+                if (url and t["url"] == url) or (match and tab_matches(t, match)):
+                    target = t
+                    break
+            if target is None and browser:
+                rest = [t for t in self.opened_tabs if browser.lower() not in str(t.get("browser", "")).lower()]
+                removed = len(self.opened_tabs) - len(rest)
+                self.opened_tabs = rest
+                if self.last_opened_tab and browser.lower() in str(self.last_opened_tab.get("browser", "")).lower():
+                    self.last_opened_tab = dict(rest[-1]) if rest else None
+                return {"removed": removed} if removed else None
+            if target is None:
+                return None
+            self.opened_tabs = [t for t in self.opened_tabs if t is not target]
+            if self.active_tab_url == target["url"]:
+                self.active_tab_url = self.opened_tabs[-1]["url"] if self.opened_tabs else ""
+            self.last_opened_tab = dict(self.opened_tabs[-1]) if self.opened_tabs else None
+            return dict(target)
 
     def record_user_mentions(self, user_text: str) -> None:
         """Capture explicit app/browser/entity mentions in user text for follow-up 'them' resolution."""
@@ -287,13 +388,7 @@ class SessionContext:
                 hwnd = data.get("hwnd") or win.get("hwnd")
                 wtitle = data.get("window_title") or win.get("title", "")
                 pname = data.get("process_name") or win.get("process_name", "")
-                self.last_opened_tab = {
-                    "url": url,
-                    "browser": browser_name,
-                    "title": wtitle,
-                    "hwnd": hwnd,
-                    "opened_at": _now_hhmmss(),
-                }
+                self.register_tab(browser_name, url, title=wtitle, hwnd=hwnd, process_name=pname)
                 if browser_name and browser_name != "default browser":
                     self._track_app(
                         {
@@ -324,8 +419,20 @@ class SessionContext:
                 }
                 self._add_entity(data.get("process_name") or data.get("title") or "")
 
+            elif tool_name == "switch_tab" and ok:
+                tab = data.get("tab") if isinstance(data.get("tab"), dict) else {}
+                self.mark_tab_active(url=str(tab.get("url") or data.get("url") or ""),
+                                     title=str(data.get("title_after") or tab.get("title") or ""))
+                self.pending_question = None
+
             elif tool_name == "close_tab" and ok:
-                self.last_opened_tab = None
+                closed = data.get("closed_tab") if isinstance(data.get("closed_tab"), dict) else {}
+                if closed.get("url") or closed.get("title"):
+                    self.remove_tab(url=str(closed.get("url") or ""), match=str(closed.get("title") or ""))
+                elif self.active_tab_url:
+                    self.remove_tab(url=self.active_tab_url)
+                else:
+                    self.last_opened_tab = None
                 self.pending_question = None
 
             elif tool_name in ("close_app", "close_window") and ok:
@@ -345,6 +452,8 @@ class SessionContext:
                         if a["name"].lower() not in closed_blob
                         and str(a.get("process_name", "")).lower() not in closed_blob
                     ]
+                    for _b in list(targets_list):
+                        self.remove_tab(browser=_b)
                     if self.last_opened_tab and str(self.last_opened_tab.get("browser", "")).lower() in closed_blob:
                         self.last_opened_tab = None
                 if tool_name == "close_window" and self.last_active_window and data.get("hwnd") == self.last_active_window.get("hwnd"):
@@ -398,6 +507,8 @@ class SessionContext:
                 "last_opened_app": dict(self.last_opened_app) if self.last_opened_app else None,
                 "last_opened_apps": [dict(a) for a in self.last_opened_apps],
                 "last_opened_tab": dict(self.last_opened_tab) if self.last_opened_tab else None,
+                "opened_tabs": [dict(t) for t in self.opened_tabs],
+                "active_tab_url": self.active_tab_url,
                 "last_active_window": dict(self.last_active_window) if self.last_active_window else None,
                 "pending_question": dict(self.pending_question) if self.pending_question else None,
                 "last_tool_result": dict(self.last_tool_result) if self.last_tool_result else None,
@@ -437,7 +548,12 @@ class SessionContext:
                         lines.append(f"  {it['index']}. {it.get('title')} ({it.get('source')}) -> {it.get('url')}")
             if self.last_opened_file:
                 lines.append(f"Last opened/created file: {self.last_opened_file['name']} ({self.last_opened_file['path']})")
-            if self.last_opened_tab:
+            if self.opened_tabs:
+                lines.append("Browser tabs JET has opened (ALL exist even if not foreground; use switch_tab to go to one, close_tab with target to close one):")
+                for i, t in enumerate(self.opened_tabs, 1):
+                    active = " [active]" if t.get("url") == self.active_tab_url else ""
+                    lines.append(f"  {i}. {t.get('title')} -> {t.get('url')} in {t.get('browser')}{active}")
+            elif self.last_opened_tab:
                 lines.append(
                     f"Last browser tab JET opened: {self.last_opened_tab.get('url')} "
                     f"in {self.last_opened_tab.get('browser')} (hwnd={self.last_opened_tab.get('hwnd')})"

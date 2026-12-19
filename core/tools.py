@@ -23,14 +23,32 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, quote_plus, urlparse
 from urllib.robotparser import RobotFileParser
 import webbrowser
-import winreg
+try:
+    import winreg
+except ImportError:  # Linux test environment
+    winreg = None  # type: ignore
 import xml.etree.ElementTree as ET
 
-from bs4 import BeautifulSoup
-import httpx
-import mss
-from PIL import Image
-import psutil
+try:
+    from bs4 import BeautifulSoup
+except ImportError:
+    BeautifulSoup = None  # type: ignore
+try:
+    import httpx
+except ImportError:
+    httpx = None  # type: ignore
+try:
+    import mss
+except ImportError:
+    mss = None  # type: ignore
+try:
+    from PIL import Image
+except ImportError:
+    Image = None  # type: ignore
+try:
+    import psutil
+except ImportError:
+    psutil = None  # type: ignore
 
 from core.config import (
     geocode_city_sync,
@@ -51,6 +69,7 @@ from core.windows_ctrl import (
     list_installed_browsers,
     list_open_windows_native,
     resolve_app_target,
+    switch_tab_native,
 )
 
 _ACTIVE_SESSION_CONTEXT: Any = None
@@ -407,6 +426,8 @@ def get_system_mute_and_volume() -> tuple[bool, int | None]:
 # --- App Resolution Helpers ---
 def _lookup_app_paths_registry(exe_name: str) -> str | None:
     subkey = f"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{exe_name}"
+    if winreg is None:
+        return None
     for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         try:
             with winreg.OpenKey(hive, subkey) as key:
@@ -707,6 +728,8 @@ def tool_close_app(args: dict[str, Any], _memory: MemoryStore) -> dict[str, Any]
 def tool_list_open_windows(args: dict[str, Any], _memory: MemoryStore) -> dict[str, Any]:
     filt = str(args.get("filter", "")).strip()
     wins = list_open_windows_native(filter_query=filt)
+    ctx = get_bound_session_context()
+    known_tabs = [dict(t) for t in getattr(ctx, "opened_tabs", [])] if ctx else []
     summary_lines = [f"{i + 1}. {w['title']} ({w['process_name']})" for i, w in enumerate(wins[:15])]
     return {
         "ok": True,
@@ -715,8 +738,9 @@ def tool_list_open_windows(args: dict[str, Any], _memory: MemoryStore) -> dict[s
             f"Found {len(wins)} open window(s)"
             + (f" matching '{filt}'" if filt else "")
             + (": " + "; ".join(summary_lines) if summary_lines else ".")
+            + (f" Known browser tabs: {', '.join(t.get('title','') for t in known_tabs)}." if known_tabs else "")
         ),
-        "data": {"windows": wins, "count": len(wins)},
+        "data": {"windows": wins, "count": len(wins), "known_tabs": known_tabs},
     }
 
 
@@ -738,15 +762,48 @@ def tool_close_window(args: dict[str, Any], _memory: MemoryStore) -> dict[str, A
     return close_window_native(target, confirm_unsaved_approved=bool(args.get("confirm_unsaved", False)))
 
 
-def tool_close_tab(args: dict[str, Any], memory: MemoryStore) -> dict[str, Any]:
-    target = str(args.get("target", "") or args.get("browser", "")).strip()
+def tool_switch_tab(args: dict[str, Any], memory: MemoryStore) -> dict[str, Any]:
+    """V3.1: switch to a tracked browser tab ('the YouTube tab', 'the other tab')."""
+    match = str(args.get("match", "") or args.get("target", "")).strip()
+    browser = str(args.get("browser", "")).strip()
     ctx = get_bound_session_context()
-    last_tab = getattr(ctx, "last_opened_tab", None) if ctx else None
-    return close_tab_native(
-        target=target,
+    known = [dict(t) for t in getattr(ctx, "opened_tabs", [])] if ctx else []
+    tab = ctx.resolve_tab_reference(match, browser=browser) if ctx else None
+    if tab is None and known and match:
+        return {"ok": False, "verified": False,
+                "message": f"No tracked tab matches '{match}'. Tabs JET knows are open: "
+                           + ", ".join(f"{t.get('title')} in {t.get('browser')}" for t in known) + ".",
+                "data": {"known_tabs": known}}
+    return switch_tab_native(
+        match=match or str((tab or {}).get("title", "")),
+        browser=browser or str((tab or {}).get("browser", "")),
+        known_tabs=known, target_tab=tab,
+        send_keys_fn=lambda keys: bool(tool_press_keys({"keys": keys}, memory).get("ok")),
+    )
+
+
+def tool_close_tab(args: dict[str, Any], memory: MemoryStore) -> dict[str, Any]:
+    target = str(args.get("target", "") or args.get("match", "")).strip()
+    browser = str(args.get("browser", "")).strip()
+    ctx = get_bound_session_context()
+    known = [dict(t) for t in getattr(ctx, "opened_tabs", [])] if ctx else []
+    tab = ctx.resolve_tab_reference(target, browser=browser) if (ctx and target) else None
+    # Closing a specific non-active tab: switch to it first, then Ctrl+W.
+    if tab and ctx and tab.get("url") != getattr(ctx, "active_tab_url", ""):
+        sw = tool_switch_tab({"match": tab.get("title", ""), "browser": tab.get("browser", "")}, memory)
+        if not sw.get("ok"):
+            return sw
+    last_tab = tab or (getattr(ctx, "last_opened_tab", None) if ctx else None)
+    res = close_tab_native(
+        target=browser or (str(tab.get("browser", "")) if tab else ""),
         last_tab_info=last_tab,
         send_ctrl_w_fn=lambda: bool(tool_press_keys({"keys": "ctrl+w"}, memory).get("ok")),
     )
+    if res.get("ok"):
+        res.setdefault("data", {})["closed_tab"] = tab or last_tab or {}
+        if tab:
+            res["message"] = f"Closed the {tab.get('title')} tab in {tab.get('browser')}."
+    return res
 
 
 _WEB_HEADERS = {
@@ -1810,7 +1867,7 @@ def tool_get_capabilities(_args: dict[str, Any], _memory: MemoryStore) -> dict[s
         "Live Information": [],
         "System, Media & Utilities": [],
     }
-    app_names = {"open_app", "close_app", "open_url", "list_open_windows", "focus_window", "close_window", "close_tab"}
+    app_names = {"open_app", "close_app", "open_url", "list_open_windows", "focus_window", "close_window", "close_tab", "switch_tab"}
     doc_names = {"find_files", "open_file", "read_text_file", "create_document", "read_document", "edit_document", "create_note"}
     info_names = {"get_weather", "web_search", "fetch_url", "get_news"}
 
@@ -2533,14 +2590,29 @@ TOOLS_REGISTRY: dict[str, ToolSpec] = {
     ),
     "close_tab": ToolSpec(
         name="close_tab",
-        description="Close the active or last-opened browser tab.",
+        description="Close a browser tab: target names it ('YouTube'); omit target for the active tab.",
         parameters={
             "type": "object",
-            "properties": {"target": {"type": "string"}},
+            "properties": {"target": {"type": "string"}, "browser": {"type": "string"}},
             "additionalProperties": False,
         },
         confirm_required=False,
         handler=tool_close_tab,
+    ),
+    "switch_tab": ToolSpec(
+        name="switch_tab",
+        description="Switch to an already-open browser tab by site/title ('YouTube', 'the other tab', 'first tab'). Tracked tabs exist even when not foreground; never open a duplicate instead.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "match": {"type": "string", "description": "Tab site/title or reference ('YouTube', 'other', 'first')."},
+                "browser": {"type": "string", "description": "Optional browser ('brave', 'chrome', 'edge')."},
+            },
+            "required": ["match"],
+            "additionalProperties": False,
+        },
+        confirm_required=False,
+        handler=tool_switch_tab,
     ),
     "get_weather": ToolSpec(
         name="get_weather",
