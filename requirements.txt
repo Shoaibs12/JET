@@ -51,7 +51,7 @@ pypdf==7.3.1
 python-docx==1.2.0
 python-dotenv==1.2.4
 python-multipart==0.0.34
-PyYAML==6.0.4
+PyYAML==6.0.5
 requests==2.34.2
 sherpa-onnx-core==2.0.4
 sherpa_onnx==2.0.4
