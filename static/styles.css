@@ -856,65 +856,68 @@ input[type="range"] {
 }
 
 /* === JET desktop app mode (pywebview, ?app=1): JUST the quantum aura ===
-   Transparent background, no frame, no dashboard panels, no bars.
-   Expanded = greeting aura; mini = transparent overlay orb bottom-right. */
-html.jet-app, html.jet-app body {
-  background: transparent !important;
+   pywebview transparent=True is NOT supported on Windows (WebView2 paints
+   an opaque page), so desktop_app.py makes the window a Win32 layered
+   window with a pure-black color key: every #000 pixel becomes see-through
+   (and click-through). Therefore app mode paints EXACTLY #000 everywhere
+   except the aura particles/glow and the confirm card. No gradients, no
+   panels, no bars, no scrollbars — only the quantum aura floats. */
+html.jet-app, html.jet-app body,
+html.jet-app .app-shell, html.jet-app .main-grid,
+html.jet-app .center-stage, html.jet-app .orb-wrap,
+html.jet-app #jet-orb, html.jet-app canvas {
+  background: #000 !important;
+  background-image: none !important;
+  border: none !important;
+  box-shadow: none !important;
+  outline: none !important;
 }
-html.jet-app .app-shell {
-  background: transparent !important;
-  padding: 0;
-  gap: 0;
+html.jet-app, html.jet-app body, html.jet-app *,
+html.jet-app .app-shell, html.jet-app .main-grid,
+html.jet-app .center-stage, html.jet-app .orb-wrap {
+  overflow: hidden !important;
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
 }
+html.jet-app ::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
+html.jet-app, html.jet-app body { width: 100%; height: 100%; margin: 0; padding: 0; }
+html.jet-app .app-shell { height: 100vh; max-height: 100vh; padding: 0; gap: 0; display: block; }
+html.jet-app .main-grid { display: block; height: 100vh; max-height: 100vh; }
+/* Hide EVERYTHING except the orb and the confirm card. */
 html.jet-app .topbar,
-html.jet-app .panel-left,
-html.jet-app .panel-right,
-html.jet-app .orb-header,
-html.jet-app .controls-bar,
-html.jet-app .audio-hint {
+html.jet-app .panel, html.jet-app .panel-left, html.jet-app .panel-right,
+html.jet-app .card, html.jet-app .orb-header,
+html.jet-app .controls-bar, html.jet-app .audio-hint,
+html.jet-app .transcript-feed, html.jet-app .settings-scroll,
+html.jet-app select, html.jet-app input, html.jet-app textarea,
+html.jet-app .step-caption, html.jet-app .state-pill,
+html.jet-app .wake-pill, html.jet-app .fps-pill {
   display: none !important;
-}
-html.jet-app .main-grid {
-  display: block;
-  height: 100vh;
 }
 html.jet-app .center-stage {
-  background: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  height: 100vh;
-  padding: 0;
+  display: flex; flex-direction: column; align-items: center;
+  justify-content: center; height: 100vh; max-height: 100vh;
+  min-height: 0 !important; padding: 0; margin: 0;
 }
 html.jet-app .orb-wrap {
-  background: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
+  flex: none; width: 100%; height: 100%;
+  display: flex; align-items: center; justify-content: center;
   cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
+html.jet-app #jet-orb { display: block; aspect-ratio: 1 / 1; }
 html.jet-app.jet-expanded #jet-orb {
-  width: min(92vw, 92vh) !important;
-  height: min(92vw, 92vh) !important;
+  width: min(96vw, 96vh) !important;
+  height: min(96vw, 96vh) !important;
 }
 html.jet-app.jet-mini #jet-orb {
-  width: 160px !important;
-  height: 160px !important;
+  width: 152px !important;
+  height: 152px !important;
 }
-/* Confirmation still surfaces (floating card over the aura), nothing else. */
+/* Confirmation still surfaces (dark floating card over the aura). Its
+   background is NOT pure black, so the color key keeps it visible. */
 html.jet-app .confirm-banner {
-  position: fixed;
-  left: 50%;
-  bottom: 18px;
-  transform: translateX(-50%);
-  z-index: 9999;
-  width: min(92vw, 460px);
+  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+  z-index: 9999; width: min(92vw, 460px);
+  background: #1a1508 !important;
 }
-html.jet-app .confirm-banner.hidden {
-  display: none !important;
-}
+html.jet-app .confirm-banner.hidden { display: none !important; }

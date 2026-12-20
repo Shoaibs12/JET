@@ -23,6 +23,12 @@
   root.classList.add("jet-app");
   root.classList.add("jet-expanded");
   root.dataset.jetMode = "expanded";
+  // No scrollbars ever in the aura (mini window + dashboard layout used to
+  // overflow and show a scrollbar on the black box).
+  root.style.overflow = "hidden";
+  if (document.body) document.body.style.overflow = "hidden";
+  window.addEventListener("scroll", () => window.scrollTo(0, 0),
+                          { passive: true });
 
   const api = () =>
     (window.pywebview && window.pywebview.api) || null;

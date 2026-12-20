@@ -5,9 +5,14 @@ Double-click path (run_jet_app.bat -> pythonw desktop_app.py):
   2. Backend (server.py) runs hidden as a subprocess on 127.0.0.1:8765 —
      internal only. If a healthy backend already owns the port, adopt it
      (and never kill it on exit; we only kill a backend we spawned).
-  3. A frameless, transparent, always-on-top pywebview window (Edge WebView2
-     on Windows) shows ONLY the quantum orb/aura: no frame, no dashboard
-     panels, no browser chrome, transparent background.
+  3. A frameless, always-on-top pywebview window (Edge WebView2 on Windows)
+     shows ONLY the quantum orb/aura. NOTE: pywebview transparent=True is
+     documented "Not supported on Windows" — WebView2 paints an opaque
+     page, which showed up as a big black square (20 Dec screenshots).
+     Real transparency here is Win32: the page paints exact pure black
+     (#000) everywhere except the aura, and apply_color_key_transparency()
+     turns the window into a layered window keying #000 to see-through
+     (keyed pixels are also click-through). No frame, no panels, no bars.
      Boot: expanded orb for the greeting, then it shrinks to a mini-orb
      overlay bottom-right. Wake phrase / click expands it again
      (static/app-bridge.js drives this via the JS API below).
@@ -39,7 +44,7 @@ APP_URL = f"http://{HOST}:{PORT}/?app=1"  # internal only; never shown to user
 HEALTH_URL = f"http://{HOST}:{PORT}/health"
 
 EXPANDED_W, EXPANDED_H = 560, 560
-MINI_W, MINI_H = 184, 184
+MINI_W, MINI_H = 160, 160
 MARGIN = 24  # px from screen edge for the mini-orb (above taskbar approx.)
 
 STATE_FILE = BASE_DIR / ".jet_app_state.json"
@@ -282,9 +287,143 @@ def window_kwargs(screen_w: int, screen_h: int) -> dict:
         "easy_drag": False,      # bridge handles drag vs click-to-expand
         "resizable": False,
         "shadow": False,
-        "background_color": "#000000",
+        "background_color": KEY_COLOR_HEX,  # color-keyed to transparent
     }
 
+
+
+# --------------------------------------------------------------------------
+# Win32 color-key transparency (the actual aura-on-desktop mechanism)
+# --------------------------------------------------------------------------
+# pywebview transparent=True does NOT work on Windows/WebView2. Instead:
+# page background = exact #000, window = WS_EX_LAYERED + LWA_COLORKEY on
+# black => background pixels vanish, aura particles/glow remain, clicks
+# pass through the vanished pixels. Drag/click still work on the aura.
+KEY_COLOR_HEX = "#000000"
+KEY_COLORREF = 0x00000000  # COLORREF 0x00BBGGRR for pure black
+GWL_EXSTYLE = -20
+WS_EX_LAYERED = 0x00080000
+WS_EX_TOPMOST = 0x00000008
+LWA_COLORKEY = 0x00000001
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOZORDER = 0x0004
+SWP_FRAMECHANGED = 0x0020
+
+
+def _win32_user32(user32=None):
+    if user32 is not None:
+        return user32
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+
+        return ctypes.windll.user32  # type: ignore[attr-defined]
+    except Exception:
+        return None
+
+
+def enable_dpi_awareness(user32=None, shcore=None) -> bool:
+    """Per-monitor DPI awareness so mini-orb size/position are physical px
+    and WebView2 does not render a small page inside a big white window."""
+    if os.name != "nt" and user32 is None and shcore is None:
+        return False
+    try:
+        u = _win32_user32(user32)
+        if u is not None and hasattr(u, "SetProcessDpiAwarenessContext"):
+            # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+            if u.SetProcessDpiAwarenessContext(-4):
+                return True
+        if shcore is None and os.name == "nt":
+            import ctypes
+
+            shcore = ctypes.windll.shcore  # type: ignore[attr-defined]
+        if shcore is not None and hasattr(shcore, "SetProcessDpiAwareness"):
+            return shcore.SetProcessDpiAwareness(2) == 0  # per-monitor
+    except Exception as exc:
+        log(f"dpi awareness failed (continuing): {exc}")
+    return False
+
+
+def find_window_hwnd(window=None, user32=None) -> int | None:
+    """HWND from pywebview native handle, else FindWindowW by title."""
+    native = getattr(window, "native", None)
+    handle = getattr(native, "Handle", None) if native is not None else None
+    if handle:
+        try:
+            return int(handle)
+        except Exception:
+            pass
+    u = _win32_user32(user32)
+    if u is not None and hasattr(u, "FindWindowW"):
+        try:
+            hwnd = u.FindWindowW(None, "JET")
+            return int(hwnd) if hwnd else None
+        except Exception:
+            return None
+    return None
+
+
+def _apply_key_to_hwnd(hwnd: int, u) -> bool:
+    get_long = getattr(u, "GetWindowLongPtrW", None) or u.GetWindowLongW
+    set_long = getattr(u, "SetWindowLongPtrW", None) or u.SetWindowLongW
+    ex = int(get_long(hwnd, GWL_EXSTYLE))
+    set_long(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED | WS_EX_TOPMOST)
+    ok = u.SetLayeredWindowAttributes(hwnd, KEY_COLORREF, 255, LWA_COLORKEY)
+    if hasattr(u, "SetWindowPos"):
+        u.SetWindowPos(hwnd, -1, 0, 0, 0, 0,  # HWND_TOPMOST
+                       SWP_NOSIZE | SWP_NOMOVE | SWP_FRAMECHANGED)
+    return bool(ok)
+
+
+def apply_color_key_transparency(window=None, hwnd=None, user32=None,
+                                 enum_children=True) -> bool:
+    """Make #000 pixels of the JET window see-through (layered color key).
+
+    Applies to the top-level window and its child HWNDs (WebView2 renders
+    in a child window; keying only the parent can leave the black square).
+    Returns True if the top-level key was set. Never raises; logs honestly.
+    """
+    u = _win32_user32(user32)
+    if u is None:
+        log("color-key transparency: not Windows / no user32, skipped")
+        return False
+    hwnd = hwnd or find_window_hwnd(window, user32=u)
+    if not hwnd:
+        log("color-key transparency: JET window HWND not found yet")
+        return False
+    try:
+        ok = _apply_key_to_hwnd(int(hwnd), u)
+        children = 0
+        if enum_children and hasattr(u, "EnumChildWindows"):
+            try:
+                import ctypes
+
+                found: list[int] = []
+
+                @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p,
+                                    ctypes.c_void_p)
+                def _cb(child, _lparam):
+                    if child:
+                        found.append(int(child))
+                    return True
+
+                u.EnumChildWindows(int(hwnd), _cb, 0)
+                for child in found:
+                    try:
+                        if _apply_key_to_hwnd(child, u):
+                            children += 1
+                    except Exception:
+                        pass
+            except Exception as exc:
+                log(f"color-key child windows skipped: {exc}")
+        log(f"color-key transparency applied hwnd={hwnd} ok={ok} "
+            f"children={children}")
+        return ok
+    except Exception as exc:
+        log(f"color-key transparency failed: {exc}")
+        return False
 
 # --------------------------------------------------------------------------
 # JS API (called from static/app-bridge.js as window.pywebview.api.*)
@@ -345,8 +484,13 @@ class DesktopApp:
             win.evaluate_js(
                 "window.__JET_APP_SET_MODE__ && "
                 f"window.__JET_APP_SET_MODE__('{'mini' if self.mini else 'expanded'}')")
+            # Resize can drop layered attributes / repaint white; re-key.
+            self.apply_transparency()
         except Exception as exc:  # window may be closing
             log(f"set_mode failed: {exc}")
+
+    def apply_transparency(self) -> bool:
+        return apply_color_key_transparency(window=self.window)
 
     def move_by(self, dx: int, dy: int) -> None:
         win = self.window
@@ -422,11 +566,20 @@ class DesktopApp:
         self.backend_proc, self.backend_adopted = ensure_backend()
         kwargs = window_kwargs(self.screen_w, self.screen_h)
         kwargs["js_api"] = self.api
+        enable_dpi_awareness()
         self.window = self.webview.create_window(**kwargs)
         try:
             self.window.events.closed += lambda: self.shutdown()
         except Exception:
             pass
+        # Key out the black background as soon as the native window exists,
+        # and re-key after load/resize (WebView2 child HWND appears late).
+        for event_name in ("before_show", "shown", "loaded", "resized"):
+            try:
+                event = getattr(self.window.events, event_name)
+                event += lambda *a, **k: self.apply_transparency()
+            except Exception:
+                pass
         self.start_tray()
         log("app window starting (frameless transparent aura)")
         try:

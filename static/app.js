@@ -1494,7 +1494,15 @@
 
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     ctx.globalCompositeOperation = "source-over";
-    ctx.clearRect(0, 0, LOGICAL_SIZE, LOGICAL_SIZE);
+    // Desktop aura app: paint EXACT pure black. desktop_app.py color-keys
+    // #000 to transparent (Win32 layered window), so only the aura shows.
+    const jetAppMode = document.documentElement.classList.contains("jet-app");
+    if (jetAppMode) {
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, LOGICAL_SIZE, LOGICAL_SIZE);
+    } else {
+      ctx.clearRect(0, 0, LOGICAL_SIZE, LOGICAL_SIZE);
+    }
 
     const cx = LOGICAL_SIZE / 2;
     const cy = LOGICAL_SIZE / 2;
@@ -1507,7 +1515,9 @@
 
     const sphereR = 116 + (isListen ? 8 + state.micLevel * 20 : 0) + (isSpeak ? state.ttsLevel * 18 : 0);
 
-    // 1. Subtle Top & Bottom Thin HUD Bars (amber/gold, muted crimson/slate, or error red)
+    // 1. Subtle Top & Bottom Thin HUD Bars — dashboard only. In aura app
+    // mode they read as box edges floating on the desktop, so skip them.
+    if (!jetAppMode) {
     const hudStroke = isErr
       ? "rgba(239, 68, 68, 0.38)"
       : isMuted
@@ -1538,6 +1548,7 @@
     ctx.fillRect(LOGICAL_SIZE - 62, 16, 16, 4);
     ctx.fillRect(46, LOGICAL_SIZE - 20, 16, 4);
     ctx.fillRect(LOGICAL_SIZE - 62, LOGICAL_SIZE - 20, 16, 4);
+    }
 
     // 2. Faint Dashed HUD Orbital Rings
     ctx.save();

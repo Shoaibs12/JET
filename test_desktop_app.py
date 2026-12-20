@@ -138,7 +138,19 @@ check("install bat shortcuts Desktop+StartMenu",
 
 # 11. App-mode UI: just the aura (CSS hides panels/bars, transparent)
 css = (ROOT / "static" / "styles.css").read_text()
-check("css app transparent", "html.jet-app" in css and "transparent !important" in css)
+check("css app paints exact color-key black",
+      "html.jet-app" in css and "background: #000 !important" in css)
+check("css app no scrollbars", "overflow: hidden !important" in css
+      and "::-webkit-scrollbar" in css and "scrollbar-width: none" in css)
+check("css app hides panels/cards/inputs",
+      all(f"html.jet-app {sel}" in css for sel in
+          (".panel", ".card", "select", "input", ".transcript-feed")))
+check("css confirm card dark not keyed",
+      "html.jet-app .confirm-banner" in css and "#1a1508" in css)
+appjs = (ROOT / "static" / "app.js").read_text()
+check("canvas fills pure black in app mode",
+      'jetAppMode' in appjs and 'ctx.fillStyle = "#000"' in appjs)
+check("hud bars skipped in app mode", "if (!jetAppMode)" in appjs)
 for sel in (".topbar", ".panel-left", ".panel-right", ".controls-bar",
             ".orb-header"):
     check(f"css hides {sel}", f"html.jet-app {sel}" in css)
@@ -157,6 +169,58 @@ req = (ROOT / "requirements.txt").read_bytes()
 req.decode("utf-8")  # raises if not UTF-8
 check("requirements pywebview/pystray/Pillow",
       all(s in req.decode() for s in ("pywebview", "pystray", "Pillow")))
+
+
+
+
+# 13. Win32 color-key transparency (mocked user32, Linux-safe)
+check("mini orb 160px", (da.MINI_W, da.MINI_H) == (160, 160))
+check("key color pure black", da.KEY_COLOR_HEX == "#000000"
+      and da.KEY_COLORREF == 0)
+check("window bg is key color (no white flash)",
+      kw["background_color"] == da.KEY_COLOR_HEX)
+
+class FakeUser32:
+    def __init__(self):
+        self.calls = []
+        self.exstyle = {}
+    def GetWindowLongPtrW(self, hwnd, idx):
+        self.calls.append(("get", hwnd, idx)); return self.exstyle.get(hwnd, 0)
+    def SetWindowLongPtrW(self, hwnd, idx, val):
+        self.calls.append(("set", hwnd, idx, val)); self.exstyle[hwnd] = val
+        return val
+    def SetLayeredWindowAttributes(self, hwnd, key, alpha, flags):
+        self.calls.append(("key", hwnd, key, alpha, flags)); return 1
+    def SetWindowPos(self, *a):
+        self.calls.append(("pos",) + a); return 1
+    def FindWindowW(self, cls, title):
+        self.calls.append(("find", title)); return 777
+
+fake = FakeUser32()
+ok = da.apply_color_key_transparency(hwnd=1234, user32=fake,
+                                     enum_children=False)
+check("color-key applied", ok is True)
+check("layered+topmost exstyle set",
+      fake.exstyle[1234] & da.WS_EX_LAYERED
+      and fake.exstyle[1234] & da.WS_EX_TOPMOST)
+check("LWA_COLORKEY black 255",
+      ("key", 1234, 0, 255, da.LWA_COLORKEY) in fake.calls)
+fake2 = FakeUser32()
+check("hwnd found by title", da.find_window_hwnd(user32=fake2) == 777)
+check("non-windows no-op honest",
+      da.apply_color_key_transparency(hwnd=1, user32=None) is False
+      or da.os.name == "nt")
+
+# set_mode reapplies transparency after resize
+app = da.DesktopApp(webview_module=mock.MagicMock())
+app.window = mock.MagicMock(); app.screen_w, app.screen_h = 1920, 1080
+with mock.patch.object(app, "apply_transparency", return_value=True) as at:
+    app.set_mode(mini=True)
+    check("shrink reapplies color key", at.called)
+    check("shrink resize 160", app.window.resize.call_args[0] == (160, 160))
+    mx, my = app.window.move.call_args[0]
+    check("mini bottom-right above taskbar",
+          mx == 1920 - 160 - da.MARGIN and my == 1080 - 160 - da.MARGIN - 48)
 
 print()
 if FAIL:

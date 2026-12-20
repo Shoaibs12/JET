@@ -12,8 +12,11 @@ honest build/test history — read it before changing anything).
 ## Run JET as an app (just the quantum aura) — start here
 
 JET is a desktop app, not a web page. No browser opens and no localhost
-page is ever shown: you see **only the quantum orb/aura**, transparent,
-frameless, always on top — expanded for the greeting, then a mini-orb
+page is ever shown: you see **only the quantum orb/aura** floating on your
+desktop (Win32 layered-window color-key transparency — pywebview's
+`transparent=True` does not work on Windows/WebView2, which briefly showed
+a black square; fixed 20 Dec, pending Windows re-verification), frameless,
+always on top — expanded for the greeting, then a 160px mini-orb
 overlay bottom-right. Wake phrase or click expands it; drag moves it;
 double-click shrinks it; tray icon has Expand / Mini orb / Quit.
 
