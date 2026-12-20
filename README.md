@@ -6,8 +6,29 @@ JET addresses you as "sir" (configurable), answers live questions directly
 (weather/news/search fetched server-side, never "go check this page"), and
 only ever calls whitelisted tools with confirmation before dangerous actions.
 
-Current state: **Bricks 1-7 code-complete (Linux/mocked verification; Windows/Android live verification pending — see learning.md)** (see `learning.md` for the full,
+Current state: **Bricks 1-7 code-complete + desktop aura app (Linux/mocked verification; Windows/Android live verification pending — see learning.md)** (see `learning.md` for the full,
 honest build/test history — read it before changing anything).
+
+## Run JET as an app (just the quantum aura) — start here
+
+JET is a desktop app, not a web page. No browser opens and no localhost
+page is ever shown: you see **only the quantum orb/aura**, transparent,
+frameless, always on top — expanded for the greeting, then a mini-orb
+overlay bottom-right. Wake phrase or click expands it; drag moves it;
+double-click shrinks it; tray icon has Expand / Mini orb / Quit.
+
+```bat
+git pull
+install_jet_app.bat   :: one time: venv + deps + Desktop/Start Menu "JET" shortcut
+:: then double-click the JET shortcut on your Desktop
+```
+
+Or without installing shortcuts: double-click `run_jet_app.bat`.
+Optional autostart at Windows login: `install_autostart.bat`.
+The Python backend still runs hidden internally on 127.0.0.1:8765 —
+that is plumbing, never a page you open. App window = pywebview
+(Edge WebView2, already on Windows 10/11); no Rust needed.
+`run_jet.bat` + opening 127.0.0.1:8765 in a browser is **dev-only** now.
 
 ## Features
 
@@ -46,7 +67,8 @@ honest build/test history — read it before changing anything).
   page fetch, RSS news — fetched and described by JET itself.
 - **Quantum-core orb**: amber/gold Canvas particle sphere (900/1,700/2,600
   particles), state-reactive, orb-only minimal UI with slide-in details.
-- **Tauri app (Brick 4, `src-tauri/`)**: boot full orb greeting shrinking to a
+- **Desktop aura app (`desktop_app.py`)**: frameless transparent always-on-top pywebview (WebView2) window showing ONLY the quantum orb — greeting expanded, then mini-orb overlay; wake/click expands, tray, single instance, hidden backend, no browser/localhost visible. `install_jet_app.bat` creates the JET shortcut. No Rust needed.
+- **Tauri app (Brick 4, `src-tauri/`, future shell)**: boot full orb greeting shrinking to a
   draggable always-on-top transparent mini-orb, tray, Ctrl+Alt+J hotkey,
   autostart, single instance, Python sidecar managed for you. Build steps and
   the laptop verification checklist: `docs/BRICK4-TAURI.md`. Not yet compiled
@@ -95,11 +117,12 @@ Copy-Item .env.example .env
 First run downloads the Vosk wake model (~40 MB); owner-voice enrollment
 needs the speaker model under `models/speaker/`.
 
-## Run
+## Run (dev only — browser dashboard)
 
-Double-click `run_jet.bat`, or `.\.venv\Scripts\python.exe server.py`,
-then open `http://127.0.0.1:8765`. Enroll your voice in
-Settings → Owner Voice Verification, then just talk:
+For development/debugging only: double-click `run_jet.bat`, or
+`.\.venv\Scripts\python.exe server.py`, then open
+`http://127.0.0.1:8765`. Normal use is the JET app shortcut above.
+Enroll your voice in Settings → Owner Voice Verification, then just talk:
 "Yo Jet, what's the weather today and tomorrow?"
 
 Autostart at Windows login: `.\install_autostart.bat`
@@ -108,6 +131,7 @@ Autostart at Windows login: `.\install_autostart.bat`
 ## Tests
 
 ```powershell
+.\.venv\Scripts\python.exe test_desktop_app.py # aura app window/backend/bats (mocked)
 .\.venv\Scripts\python.exe test_v31.py          # humour/tabs/barge-in (mocked, no keys)
 .\.venv\Scripts\python.exe test_jet.py          # core + live Groq
 .\.venv\Scripts\python.exe test_groq_limits.py  # rotation/budget/Whisper routing

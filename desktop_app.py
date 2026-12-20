@@ -1,0 +1,512 @@
+"""JET desktop app — just the quantum aura, no browser, no localhost visible.
+
+Double-click path (run_jet_app.bat -> pythonw desktop_app.py):
+  1. Single-instance lock (second launch exits quietly).
+  2. Backend (server.py) runs hidden as a subprocess on 127.0.0.1:8765 —
+     internal only. If a healthy backend already owns the port, adopt it
+     (and never kill it on exit; we only kill a backend we spawned).
+  3. A frameless, transparent, always-on-top pywebview window (Edge WebView2
+     on Windows) shows ONLY the quantum orb/aura: no frame, no dashboard
+     panels, no browser chrome, transparent background.
+     Boot: expanded orb for the greeting, then it shrinks to a mini-orb
+     overlay bottom-right. Wake phrase / click expands it again
+     (static/app-bridge.js drives this via the JS API below).
+  4. Optional tray icon (pystray, guarded): Expand / Mini orb / Quit.
+  5. Clean shutdown kills the backend process tree we spawned.
+
+If pywebview or WebView2 is missing we say so plainly with install steps.
+We NEVER silently open a browser; that only happens if the user explicitly
+passes --browser-fallback.
+
+No Rust/Tauri needed for this path. src-tauri/ remains the future shell.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent
+HOST = "127.0.0.1"
+PORT = 8765
+APP_URL = f"http://{HOST}:{PORT}/?app=1"  # internal only; never shown to user
+HEALTH_URL = f"http://{HOST}:{PORT}/health"
+
+EXPANDED_W, EXPANDED_H = 560, 560
+MINI_W, MINI_H = 184, 184
+MARGIN = 24  # px from screen edge for the mini-orb (above taskbar approx.)
+
+STATE_FILE = BASE_DIR / ".jet_app_state.json"
+LOCK_FILE = BASE_DIR / ".jet_app.lock"
+LOG_FILE = BASE_DIR / "jet_app.log"
+
+
+def log(msg: str) -> None:
+    try:
+        with LOG_FILE.open("a", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+    except OSError:
+        pass
+
+
+# --------------------------------------------------------------------------
+# Backend lifecycle
+# --------------------------------------------------------------------------
+
+def backend_healthy(timeout: float = 1.5, opener=None) -> bool:
+    """True if a JET backend already answers /health on the internal port."""
+    open_fn = opener or urllib.request.urlopen
+    try:
+        with open_fn(HEALTH_URL, timeout=timeout) as resp:
+            return getattr(resp, "status", 200) == 200
+    except Exception:
+        return False
+
+
+def spawn_backend(popen=None, python_exe: str | None = None):
+    """Start server.py hidden (no console window on Windows)."""
+    popen = popen or subprocess.Popen
+    exe = python_exe or sys.executable
+    # Prefer pythonw.exe next to the current interpreter so no console shows
+    # even if we were launched with python.exe.
+    if os.name == "nt" and exe.lower().endswith("python.exe"):
+        candidate = Path(exe).with_name("pythonw.exe")
+        if candidate.exists():
+            exe = str(candidate)
+    kwargs: dict = {
+        "cwd": str(BASE_DIR),
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "stdin": subprocess.DEVNULL,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        )
+    env = dict(os.environ)
+    for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS",
+                "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        env.setdefault(var, "4")
+    kwargs["env"] = env
+    proc = popen([exe, str(BASE_DIR / "server.py")], **kwargs)
+    log(f"backend spawned pid={getattr(proc, 'pid', '?')}")
+    return proc
+
+
+def ensure_backend(wait_seconds: float = 60.0, healthy_fn=None,
+                   spawn_fn=None, sleep_fn=None):
+    """Adopt a running backend or spawn one and wait for /health.
+
+    Returns (proc_or_None, adopted_bool). proc is None when adopted.
+    Raises RuntimeError if the backend never becomes healthy.
+    """
+    healthy_fn = healthy_fn or backend_healthy
+    spawn_fn = spawn_fn or spawn_backend
+    sleep_fn = sleep_fn or time.sleep
+    if healthy_fn():
+        log("adopted existing backend on internal port")
+        return None, True
+    proc = spawn_fn()
+    deadline = time.time() + wait_seconds
+    while time.time() < deadline:
+        if healthy_fn():
+            return proc, False
+        if proc is not None and proc.poll() is not None:
+            raise RuntimeError(
+                "JET backend exited during startup. Check jet_app.log / "
+                "run server.py once in a terminal to see the error.")
+        sleep_fn(0.4)
+    kill_process_tree(proc)
+    raise RuntimeError("JET backend did not become healthy in time.")
+
+
+def kill_process_tree(proc) -> None:
+    """Kill proc and all children (venv launcher stub spawns a real child)."""
+    if proc is None:
+        return
+    pid = getattr(proc, "pid", None)
+    try:
+        import psutil  # already a JET dependency
+
+        parent = psutil.Process(pid)
+        children = parent.children(recursive=True)
+        for child in children:
+            try:
+                child.terminate()
+            except Exception:
+                pass
+        try:
+            parent.terminate()
+        except Exception:
+            pass
+        gone, alive = psutil.wait_procs([parent, *children], timeout=5)
+        for p in alive:
+            try:
+                p.kill()
+            except Exception:
+                pass
+        log(f"backend tree killed pid={pid}")
+        return
+    except Exception:
+        pass
+    # Fallback without psutil.
+    try:
+        if os.name == "nt" and pid:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                           stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False)
+        else:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                proc.kill()
+    except Exception:
+        pass
+
+
+# --------------------------------------------------------------------------
+# Single instance
+# --------------------------------------------------------------------------
+
+class SingleInstance:
+    """File lock; second launch detects the first and exits."""
+
+    def __init__(self, lock_path: Path = LOCK_FILE):
+        self.lock_path = Path(lock_path)
+        self._fh = None
+
+    def acquire(self) -> bool:
+        try:
+            self._fh = self.lock_path.open("a+")
+            if os.name == "nt":
+                import msvcrt
+
+                self._fh.seek(0)
+                msvcrt.locking(self._fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(self._fh.fileno(),
+                            fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self._fh.seek(0)
+            self._fh.truncate()
+            self._fh.write(str(os.getpid()))
+            self._fh.flush()
+            return True
+        except (OSError, IOError):
+            if self._fh:
+                try:
+                    self._fh.close()
+                except Exception:
+                    pass
+                self._fh = None
+            return False
+
+    def release(self) -> None:
+        if self._fh:
+            try:
+                self._fh.close()
+            except Exception:
+                pass
+            self._fh = None
+
+
+# --------------------------------------------------------------------------
+# Window geometry / state
+# --------------------------------------------------------------------------
+
+def screen_size() -> tuple[int, int]:
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+            return int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
+        except Exception:
+            pass
+    return 1920, 1080
+
+
+def mini_position(screen_w: int, screen_h: int,
+                  saved: dict | None = None) -> tuple[int, int]:
+    """Bottom-right mini-orb position (saved drag position wins, clamped)."""
+    if saved and isinstance(saved.get("mini_x"), int) \
+            and isinstance(saved.get("mini_y"), int):
+        x = min(max(0, saved["mini_x"]), max(0, screen_w - MINI_W))
+        y = min(max(0, saved["mini_y"]), max(0, screen_h - MINI_H))
+        return x, y
+    return (max(0, screen_w - MINI_W - MARGIN),
+            max(0, screen_h - MINI_H - MARGIN - 48))  # above taskbar
+
+
+def expanded_position(screen_w: int, screen_h: int) -> tuple[int, int]:
+    return (max(0, (screen_w - EXPANDED_W) // 2),
+            max(0, (screen_h - EXPANDED_H) // 2))
+
+
+def load_state() -> dict:
+    try:
+        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def save_state(state: dict) -> None:
+    try:
+        STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def window_kwargs(screen_w: int, screen_h: int) -> dict:
+    """pywebview create_window kwargs: frameless transparent aura only."""
+    x, y = expanded_position(screen_w, screen_h)
+    return {
+        "title": "JET",
+        "url": APP_URL,
+        "width": EXPANDED_W,
+        "height": EXPANDED_H,
+        "x": x,
+        "y": y,
+        "frameless": True,       # no window frame / title bar
+        "transparent": True,     # aura floats on the desktop
+        "on_top": True,          # always-on-top overlay
+        "easy_drag": False,      # bridge handles drag vs click-to-expand
+        "resizable": False,
+        "shadow": False,
+        "background_color": "#000000",
+    }
+
+
+# --------------------------------------------------------------------------
+# JS API (called from static/app-bridge.js as window.pywebview.api.*)
+# --------------------------------------------------------------------------
+
+class JetApi:
+    def __init__(self, app: "DesktopApp"):
+        self._app = app
+
+    def expand(self):
+        self._app.set_mode(mini=False)
+        return {"mode": "expanded"}
+
+    def shrink(self):
+        self._app.set_mode(mini=True)
+        return {"mode": "mini"}
+
+    def toggle(self):
+        self._app.set_mode(mini=not self._app.mini)
+        return {"mode": "mini" if self._app.mini else "expanded"}
+
+    def move_by(self, dx, dy):
+        self._app.move_by(int(dx), int(dy))
+        return {"ok": True}
+
+    def quit(self):
+        self._app.quit()
+        return {"ok": True}
+
+
+class DesktopApp:
+    def __init__(self, webview_module=None):
+        self.webview = webview_module
+        self.window = None
+        self.mini = False
+        self.backend_proc = None
+        self.backend_adopted = False
+        self.tray = None
+        self.state = load_state()
+        self.screen_w, self.screen_h = screen_size()
+        self.api = JetApi(self)
+
+    # -- window mode -----------------------------------------------------
+    def set_mode(self, mini: bool) -> None:
+        self.mini = bool(mini)
+        win = self.window
+        if win is None:
+            return
+        try:
+            if self.mini:
+                x, y = mini_position(self.screen_w, self.screen_h, self.state)
+                win.resize(MINI_W, MINI_H)
+                win.move(x, y)
+            else:
+                x, y = expanded_position(self.screen_w, self.screen_h)
+                win.resize(EXPANDED_W, EXPANDED_H)
+                win.move(x, y)
+            win.evaluate_js(
+                "window.__JET_APP_SET_MODE__ && "
+                f"window.__JET_APP_SET_MODE__('{'mini' if self.mini else 'expanded'}')")
+        except Exception as exc:  # window may be closing
+            log(f"set_mode failed: {exc}")
+
+    def move_by(self, dx: int, dy: int) -> None:
+        win = self.window
+        if win is None:
+            return
+        try:
+            x = int(getattr(win, "x", 0) or 0) + dx
+            y = int(getattr(win, "y", 0) or 0) + dy
+            win.move(x, y)
+            if self.mini:
+                self.state["mini_x"], self.state["mini_y"] = x, y
+                save_state(self.state)
+        except Exception as exc:
+            log(f"move_by failed: {exc}")
+
+    def quit(self) -> None:
+        try:
+            if self.window is not None:
+                self.window.destroy()
+        except Exception:
+            pass
+        self.shutdown()
+
+    def shutdown(self) -> None:
+        if self.tray is not None:
+            try:
+                self.tray.stop()
+            except Exception:
+                pass
+            self.tray = None
+        if not self.backend_adopted:
+            kill_process_tree(self.backend_proc)
+        self.backend_proc = None
+
+    # -- tray (optional, guarded) ----------------------------------------
+    def start_tray(self) -> bool:
+        try:
+            import pystray
+            from PIL import Image, ImageDraw
+        except Exception as exc:
+            log(f"tray unavailable (optional): {exc}")
+            return False
+        try:
+            icon_path = BASE_DIR / "src-tauri" / "icons" / "icon.png"
+            if icon_path.exists():
+                image = Image.open(icon_path)
+            else:
+                image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+                d = ImageDraw.Draw(image)
+                d.ellipse([8, 8, 56, 56], fill=(245, 158, 11, 255))
+                d.ellipse([22, 22, 42, 42], fill=(251, 191, 36, 255))
+            menu = pystray.Menu(
+                pystray.MenuItem("Expand orb",
+                                 lambda *_: self.set_mode(mini=False),
+                                 default=True),
+                pystray.MenuItem("Mini orb",
+                                 lambda *_: self.set_mode(mini=True)),
+                pystray.MenuItem("Quit JET", lambda *_: self.quit()),
+            )
+            self.tray = pystray.Icon("JET", image, "JET", menu)
+            threading.Thread(target=self.tray.run, daemon=True,
+                             name="jet-tray").start()
+            return True
+        except Exception as exc:
+            log(f"tray start failed (optional): {exc}")
+            self.tray = None
+            return False
+
+    # -- main -------------------------------------------------------------
+    def run(self) -> int:
+        if self.webview is None:
+            self.webview = import_webview()  # raises with install help
+        self.backend_proc, self.backend_adopted = ensure_backend()
+        kwargs = window_kwargs(self.screen_w, self.screen_h)
+        kwargs["js_api"] = self.api
+        self.window = self.webview.create_window(**kwargs)
+        try:
+            self.window.events.closed += lambda: self.shutdown()
+        except Exception:
+            pass
+        self.start_tray()
+        log("app window starting (frameless transparent aura)")
+        try:
+            # gui='edgechromium' = Edge WebView2 on Windows; pywebview picks
+            # it by default there. Never fall back to a browser window.
+            self.webview.start(gui="edgechromium" if os.name == "nt" else None,
+                               debug=False)
+        finally:
+            self.shutdown()
+        return 0
+
+
+# --------------------------------------------------------------------------
+# Missing-dependency handling (honest, no silent browser)
+# --------------------------------------------------------------------------
+
+INSTALL_HELP = (
+    "JET app needs pywebview (Edge WebView2 window) and it is not installed "
+    "or WebView2 is missing.\n\n"
+    "Fix (one time):\n"
+    "  1. Double-click install_jet_app.bat in the JET folder, OR run:\n"
+    "       .venv\\Scripts\\python.exe -m pip install pywebview pystray Pillow\n"
+    "  2. If WebView2 itself is missing, install the free Microsoft Edge "
+    "WebView2 Runtime from microsoft.com/edge (usually already on Windows "
+    "10/11).\n"
+    "  3. Launch JET again from the JET shortcut.\n\n"
+    "JET will not open a browser instead unless you explicitly run:\n"
+    "  desktop_app.py --browser-fallback"
+)
+
+
+def import_webview():
+    try:
+        import webview  # pywebview
+
+        return webview
+    except Exception as exc:
+        raise RuntimeError(f"{INSTALL_HELP}\n\nImport error: {exc}") from exc
+
+
+def show_message(text: str) -> None:
+    log(text)
+    print(text, file=sys.stderr)
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(  # type: ignore[attr-defined]
+                None, text, "JET", 0x10)  # MB_ICONERROR
+        except Exception:
+            pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="JET desktop app (aura only)")
+    parser.add_argument("--browser-fallback", action="store_true",
+                        help="explicitly open the UI in a browser if the "
+                             "app window cannot start (never automatic)")
+    args = parser.parse_args(argv)
+
+    lock = SingleInstance()
+    if not lock.acquire():
+        log("another JET app instance is already running; exiting")
+        return 0
+    try:
+        app = DesktopApp()
+        try:
+            return app.run()
+        except RuntimeError as exc:
+            show_message(str(exc))
+            if args.browser_fallback:
+                import webbrowser
+
+                ensure_backend()
+                webbrowser.open(APP_URL)
+                return 0
+            return 1
+    finally:
+        lock.release()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

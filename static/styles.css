@@ -854,3 +854,67 @@ input[type="range"] {
     min-height: 460px;
   }
 }
+
+/* === JET desktop app mode (pywebview, ?app=1): JUST the quantum aura ===
+   Transparent background, no frame, no dashboard panels, no bars.
+   Expanded = greeting aura; mini = transparent overlay orb bottom-right. */
+html.jet-app, html.jet-app body {
+  background: transparent !important;
+}
+html.jet-app .app-shell {
+  background: transparent !important;
+  padding: 0;
+  gap: 0;
+}
+html.jet-app .topbar,
+html.jet-app .panel-left,
+html.jet-app .panel-right,
+html.jet-app .orb-header,
+html.jet-app .controls-bar,
+html.jet-app .audio-hint {
+  display: none !important;
+}
+html.jet-app .main-grid {
+  display: block;
+  height: 100vh;
+}
+html.jet-app .center-stage {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100vh;
+  padding: 0;
+}
+html.jet-app .orb-wrap {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+html.jet-app.jet-expanded #jet-orb {
+  width: min(92vw, 92vh) !important;
+  height: min(92vw, 92vh) !important;
+}
+html.jet-app.jet-mini #jet-orb {
+  width: 160px !important;
+  height: 160px !important;
+}
+/* Confirmation still surfaces (floating card over the aura), nothing else. */
+html.jet-app .confirm-banner {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 9999;
+  width: min(92vw, 460px);
+}
+html.jet-app .confirm-banner.hidden {
+  display: none !important;
+}

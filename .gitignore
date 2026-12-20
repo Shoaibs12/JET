@@ -21,3 +21,6 @@ Screenshots/
 # Brick 4 Tauri shell
 node_modules/
 src-tauri/target/
+.jet_app_state.json
+.jet_app.lock
+jet_app.log
