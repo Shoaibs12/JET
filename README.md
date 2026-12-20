@@ -1,165 +1,226 @@
-# JET — Jarvis-style personal AI assistant
+<div align="center">
 
-Local-first, voice-controlled Windows assistant with a quantum-core orb UI,
-built for low-spec hardware (Ryzen 5 5500U, 8 GB RAM, integrated graphics).
-JET addresses you as "sir" (configurable), answers live questions directly
-(weather/news/search fetched server-side, never "go check this page"), and
-only ever calls whitelisted tools with confirmation before dangerous actions.
+# JET
 
-Current state: **Bricks 1-7 code-complete + desktop aura app (Linux/mocked verification; Windows/Android live verification pending — see learning.md)** (see `learning.md` for the full,
-honest build/test history — read it before changing anything).
+### A Jarvis-style personal AI servant — just the quantum aura.
 
-## Run JET as an app (just the quantum aura) — start here
+[![CI](https://github.com/Shoaibs12/JET/actions/workflows/ci.yml/badge.svg)](https://github.com/Shoaibs12/JET/actions/workflows/ci.yml)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-JET is a desktop app, not a web page. No browser opens and no localhost
-page is ever shown: you see **only the quantum orb/aura** floating on your
-desktop (Win32 layered-window color-key transparency — pywebview's
-`transparent=True` does not work on Windows/WebView2, which briefly showed
-a black square; fixed 20 Dec, pending Windows re-verification), frameless,
-always on top — expanded for the greeting, then a 160px mini-orb
-overlay bottom-right. Wake phrase or click expands it; drag moves it;
-double-click shrinks it; tray icon has Expand / Mini orb / Quit.
+<img src="orb_preview.png" alt="JET quantum-core orb" width="420">
 
-```bat
-git pull
-install_jet_app.bat   :: one time: venv + deps + Desktop/Start Menu "JET" shortcut
-:: then double-click the JET shortcut on your Desktop
-```
+**Local-first · Hands-free · Owner-voice only · Built for low-spec hardware**
 
-Or without installing shortcuts: double-click `run_jet_app.bat`.
-Optional autostart at Windows login: `install_autostart.bat`.
-The Python backend still runs hidden internally on 127.0.0.1:8765 —
-that is plumbing, never a page you open. App window = pywebview
-(Edge WebView2, already on Windows 10/11); no Rust needed.
-`run_jet.bat` + opening 127.0.0.1:8765 in a browser is **dev-only** now.
+</div>
+
+JET is a voice-controlled personal AI assistant for Windows. No browser
+tab, no dashboard: JET greets you expanded at login, then shrinks to a
+small glowing quantum orb floating over your desktop. Say *"Yo Jet…"*
+and it expands, listens, acts, answers out loud, and shrinks back. It
+addresses you as "sir" (configurable), fetches live data and answers
+directly instead of telling you to check a page, and only ever calls
+whitelisted tools — with confirmation before anything dangerous.
 
 ## Features
 
-- **Hands-free voice**: always-on local wake phrases (Hey/Yo/Hi/Hello/Oho/Okay
-  Jet, Jet wake up; bare "Jet" off by default) via Vosk grammar spotting,
-  VAD endpointing, 20s follow-up window, push-to-talk fallback. Nothing
-  streams to the cloud while waiting for a wake phrase.
-- **Natural interruption (V3.1)**: speaking over JET stops its speech within
-  ~300 ms and your utterance becomes the next command — no "Jet stop" needed
-  (that still works). Echo/other-voice guards; toggle + sensitivity in
-  Settings → Hands-Free.
-- **Owner-voice only**: 5-phrase enrollment, local sherpa-onnx speaker
-  embedding (audio never saved; convenience security, not banking-grade).
-  Typed and push-to-talk input always bypass the gate.
-- **One personality, three modes**: JARVIS (formal butler), FRIDAY (warmth
-  and dry wit — the default flavour in casual chat, humour slider default
-  55), EDITH (guardian/verifier + `run diagnostics`). Say "be serious" or
-  "lighten up"; jokes never fire during errors, urgency, security, or
-  confirmations.
-- **Multi-provider brain**: local rules first (zero LLM cost), then
-  Groq `gpt-oss-20b` → `gpt-oss-120b`, Gemini Flash (non-personal prompts
-  only — free tier may train on data), OpenRouter `:free` models, Ollama
-  `phi4-mini` offline fallback. Per-provider daily counters, 429 rotation,
-  80% budget guard, privacy classifier keeps memory/files/personal prompts
-  off free tiers. `qwen/qwen3.8-27b` is never used (reserved elsewhere).
-- **Real control**: dynamic installed-app discovery, open/close/focus apps
-  and windows, document create/read/edit (.docx/.pdf/.txt/.md), fuzzy
-  filename matching, session context ("open the first one",
-  "close all of them").
-- **Tab awareness (V3.1)**: JET tracks every browser tab it opens.
-  "Move to the YouTube tab", "switch to the other tab", "close the
-  Wikipedia tab" work via CDP (if available) → UI Automation → verified
-  Ctrl+Tab cycling. Tracked tabs are never claimed not to exist just
-  because they are not foreground.
-- **Direct answers**: Open-Meteo weather/AQI, server-side web search,
-  page fetch, RSS news — fetched and described by JET itself.
-- **Quantum-core orb**: amber/gold Canvas particle sphere (900/1,700/2,600
-  particles), state-reactive, orb-only minimal UI with slide-in details.
-- **Desktop aura app (`desktop_app.py`)**: frameless transparent always-on-top pywebview (WebView2) window showing ONLY the quantum orb — greeting expanded, then mini-orb overlay; wake/click expands, tray, single instance, hidden backend, no browser/localhost visible. `install_jet_app.bat` creates the JET shortcut. No Rust needed.
-- **Tauri app (Brick 4, `src-tauri/`, future shell)**: boot full orb greeting shrinking to a
-  draggable always-on-top transparent mini-orb, tray, Ctrl+Alt+J hotkey,
-  autostart, single instance, Python sidecar managed for you. Build steps and
-  the laptop verification checklist: `docs/BRICK4-TAURI.md`. Not yet compiled
-  on Windows.
-- **Memory + behaviour learning (Brick 5)**: "remember that…", "forget…",
-  "what do you remember", pattern mining from the action log (app-by-hour,
-  repeated sequences, corrections, humour), nightly local consolidation with
-  confidence/decay, proactive offers with accept/reject tuning, named routines
-  only after your approval. Personal memory never goes to Gemini/OpenRouter.
-- **Sync + Android (Brick 6)**: optional Supabase sync (`core/sync.py`),
-  AES-256-GCM client-side encryption, allowlisted collections only — never raw
-  audio, voiceprint, files or keys; disabled without credentials. Android
-  Kotlin/Compose app in `android/` (orb overlay, wake foreground service,
-  accessibility control) — sideload guide in `android/README.md`; not yet
-  compiled (needs Android Studio).
-- **Screen understanding + installer (Brick 7)**: confirm-gated
-  `read_screen`/`describe_screen` (local OCR first, sensitive-content guard,
-  images never to free-tier providers by default), UI Automation helpers,
-  performance guards for 8 GB RAM, first-run setup wizard at `/setup`,
-  installer scripts/config in `installer/` + `docs/INSTALLER.md`.
+- **Quantum aura app** — frameless, transparent, always-on-top orb
+  (Win32 layered-window color-key; no window chrome, no localhost page).
+  Expanded greeting → 160px mini-orb bottom-right. Click to expand,
+  drag to move, double-click to shrink, tray icon for control.
+- **Completely hands-free** — local wake phrases (*Hey/Yo/Hi/Hello/Oho/
+  Okay Jet*, *Jet wake up*), VAD endpointing, follow-up window, and
+  **natural barge-in**: start speaking and JET stops and listens.
+- **Owner-voice only** — enroll once (5 phrases); only a 512-d
+  embedding is stored, never audio. Other voices are ignored.
+- **One personality, three modes** — JARVIS (formal butler), FRIDAY
+  (dry situational humour, never during errors), EDITH (guardian:
+  verifies actions, `run diagnostics`). Say *"be serious"* / *"lighten up"*.
+- **Multi-provider brain that never starves** — local rules first
+  (zero LLM cost), then Groq → Gemini → OpenRouter `:free` → Ollama.
+  Privacy router: personal data **never** goes to Gemini/OpenRouter.
+- **Real computer control** — installed-app discovery, apps/windows/
+  browser tabs (*"move to the YouTube tab"*), fuzzy file search,
+  documents, screenshots, reminders — verified, failures honest.
+- **Direct answers** — weather, news, web search fetched server-side
+  and spoken as answers with sources.
+- **Memory & behaviour learning** — facts with correct/forget, pattern
+  mining, nightly consolidation, proactive offers, approved routines.
+- **Sync + Android (code-complete)** — client-side-encrypted Supabase
+  sync (disabled until configured) and a Kotlin/Compose Android app.
+- **Screen understanding** — confirm-gated, local OCR first, sensitive
+  content withheld.
+- **Low-spec friendly** — Ryzen 5 5500U / 8 GB RAM target: Canvas 2D
+  orb, lazy models, thread caps, free-tier token economy.
 
-## Requirements
+## Quick start (Windows)
 
-- Windows 64-bit, Python 3.11/3.12 (`py -3.12`)
-- Free API keys in `.env` (never commit `.env`):
-  - `GROQ_API_KEY` — console.groq.com (cloud brain/Whisper)
-  - `GEMINI_API_KEY` — aistudio.google.com (optional overflow)
-  - `OPENROUTER_API_KEY` — openrouter.ai (optional; `:free` models only,
-    no credit needed)
-- Optional: Ollama with `phi4-mini` for offline fallback
+Requirements: Windows 10/11 64-bit, Python 3.11/3.12, free
+[Groq API key](https://console.groq.com/keys). Edge WebView2 is
+already on Windows 10/11.
 
-Groq free limits (confirmed Dec 2026): per model 10 requests/min,
-100 requests/day, 8K tokens/min, 200K tokens/day.
+```bat
+git clone https://github.com/Shoaibs12/JET.git
+cd JET
+copy .env.example .env
+:: edit .env and add your GROQ_API_KEY (never commit .env)
+install_jet_app.bat
+```
 
-## Install (Windows PowerShell)
+Then double-click the **JET** shortcut on your Desktop. Optional:
+`install_autostart.bat` for a greeting at every login. Already cloned?
+`git pull`, quit JET from the tray, relaunch — no reinstall needed.
 
-```powershell
-cd D:\JET
+## Configuration
+
+Secrets live only in local `.env` (gitignored — **never commit keys**).
+Copy [.env.example](.env.example):
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `GROQ_API_KEY` | Yes | Primary brain + Whisper STT |
+| `GEMINI_API_KEY` | No | Overflow, **non-personal** prompts only |
+| `OPENROUTER_API_KEY` | No | Deep overflow, `:free` models |
+| `SUPABASE_URL` / `SUPABASE_KEY` / `SYNC_PASSPHRASE` | No | Encrypted sync |
+| `JET_DISABLE_HANDSFREE` | No | `1` disables wake listening |
+
+Voice, wake phrases, humour/formality, provider order, quiet hours and
+location live in JET's Settings UI. Groq free tier is 100 requests/day
+per model; JET rotates models and shows a daily budget counter.
+
+## Usage — just talk
+
+| Say | JET does |
+|---|---|
+| "Yo Jet, weather today and tomorrow?" | Answers directly, out loud |
+| "Open Brave and start YouTube" … "move to the Wikipedia tab" | Real tab control |
+| "Search my resume in Downloads" … "open the first one" | Fuzzy find + open |
+| "Create a Word file" … "Hello World" | Creates and opens it |
+| "Be serious" / "Lighten up" | Personality flavour |
+| *(talk over JET mid-sentence)* | Stops, listens, runs new command |
+| "Run diagnostics" | EDITH health check |
+| "Remember that…" / "Forget that…" | Memory facts |
+
+## Architecture
+
+```mermaid
+flowchart TB
+    Aura["Quantum aura app<br/>desktop_app.py · WebView2 · color-key"]
+    Server["server.py · FastAPI (internal 127.0.0.1:8765)"]
+    Wake["Wake + barge-in + owner gate"]
+    Router["Rule router (0 LLM cost)"]
+    Brain["Brain + privacy router + personality"]
+    Tools["Whitelisted tools"]
+    Memory["Memory & learning · SQLite"]
+    Providers["Groq → Gemini → OpenRouter :free → Ollama"]
+    Sync["Encrypted sync → Supabase"]
+    Android["Android app (Kotlin/Compose)"]
+    Aura --> Server
+    Wake --> Server
+    Server --> Router
+    Router -->|simple| Tools
+    Router -->|complex| Brain
+    Brain --> Providers
+    Brain --> Tools
+    Tools --> Memory
+    Memory -.-> Sync
+    Sync -.-> Android
+```
+
+Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Localhost is
+internal plumbing only. A Tauri shell lives in `src-tauri/`
+([docs/BRICK4-TAURI.md](docs/BRICK4-TAURI.md)); the pywebview aura app
+is the supported launcher (no Rust toolchain needed).
+
+## Project structure
+
+```text
+JET/
+├── desktop_app.py   # Aura app window (frameless, transparent, tray)
+├── server.py        # FastAPI + WebSocket backend (internal only)
+├── core/            # Brain, personality, router, tools, wake, memory,
+│                    # learning, sync, screen, speaker, windows control
+├── static/          # Quantum orb UI + app bridges + setup wizard
+├── src-tauri/       # Tauri 2 shell (alternative launcher)
+├── android/         # Kotlin/Compose Android app
+├── docs/            # Architecture, roadmap, installer, Supabase schema
+├── installer/       # Install scripts / bundle config
+├── test_*.py        # Mocked + live test suites
+├── learning.md      # Builder memory: decisions, lessons, honest status
+└── config.json      # Non-secret settings
+```
+
+## Roadmap & status
+
+"Code-complete" = implemented + mocked tests pass; final proof is a
+real session on target hardware. See [docs/ROADMAP.md](docs/ROADMAP.md)
+and [learning.md](learning.md).
+
+| Brick | Scope | Status |
+|---|---|---|
+| 1 | Core, orb, rules, tools, live answers, greeting | ✅ Verified live |
+| 2 | Context, app/window/tab control, documents, barge-in, owner voice | ✅ Built; enrollment/real-room retest pending |
+| 3 | Personality + multi-provider privacy brain | ✅ Verified live |
+| V3.1 | FRIDAY humour, tab switching, natural barge-in | ✅ Built; real-session retest pending |
+| 4 | Desktop app: boot orb → mini-orb, tray, hotkey, autostart | ✅ Aura app shipped; Tauri uncompiled |
+| 5 | Memory & behaviour learning | ✅ Code-complete |
+| 6 | Encrypted sync + Android | 🟡 Needs Supabase project + device build |
+| 7 | Screen understanding, setup wizard, installer | 🟡 Hardware check pending |
+
+## Development & testing
+
+```bat
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\pip.exe install -r requirements.txt
-Copy-Item .env.example .env
-# Edit .env and set your keys (no quotes, no spaces)
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python test_v31.py
+.venv\Scripts\python test_desktop_app.py
 ```
 
-First run downloads the Vosk wake model (~40 MB); owner-voice enrollment
-needs the speaker model under `models/speaker/`.
+Mocked suites (also in CI): `test_v31.py`, `test_desktop_app.py`,
+`test_brick4.py`–`test_brick7.py`. Live suites need Windows/mic/keys:
+`test_jet.py`, `test_groq_limits.py`, `test_handsfree.py`,
+`test_live_data.py`, `test_v2.py`, `test_brick3.py`. Read
+[learning.md](learning.md) before changing anything. See
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Run (dev only — browser dashboard)
+## Privacy & safety
 
-For development/debugging only: double-click `run_jet.bat`, or
-`.\.venv\Scripts\python.exe server.py`, then open
-`http://127.0.0.1:8765`. Normal use is the JET app shortcut above.
-Enroll your voice in Settings → Owner Voice Verification, then just talk:
-"Yo Jet, what's the weather today and tomorrow?"
+- **Local-first:** wake listening on-device; memory/voiceprint in
+  local SQLite; nothing streams while idle.
+- **Privacy router:** personal prompts/memory/files never go to
+  Gemini/OpenRouter free tiers.
+- **Whitelisted tools only:** no arbitrary shell, deletion, or
+  message sending; dangerous actions confirm first; sandboxed paths.
+- **Secrets:** keys only in local `.env`; sync is client-side
+  encrypted; audio/voiceprint/files/keys never sync.
+- Owner-voice is convenience security, not banking-grade. See
+  [SECURITY.md](SECURITY.md).
 
-Autostart at Windows login: `.\install_autostart.bat`
-(remove with `.\remove_autostart.bat`).
+## FAQ / troubleshooting
 
-## Tests
+**Black square instead of floating aura?** Old build — quit JET from
+tray, `git pull`, relaunch. Current builds force Win32 color-key
+transparency. Still square? Check `jet_app.log` "color-key" lines.
 
-```powershell
-.\.venv\Scripts\python.exe test_desktop_app.py # aura app window/backend/bats (mocked)
-.\.venv\Scripts\python.exe test_v31.py          # humour/tabs/barge-in (mocked, no keys)
-.\.venv\Scripts\python.exe test_jet.py          # core + live Groq
-.\.venv\Scripts\python.exe test_groq_limits.py  # rotation/budget/Whisper routing
-.\.venv\Scripts\python.exe test_brick3.py       # personality + providers
-.\.venv\Scripts\python.exe test_v2.py --mock-llm # context/apps/docs/voice gate
-.\.venv\Scripts\python.exe test_handsfree.py    # wake/VAD/barge-in
-.\.venv\Scripts\python.exe test_live_data.py    # weather/search/news
-.\.venv\Scripts\python.exe test_brick4.py       # Tauri config/sidecar logic (mocked)
-.\.venv\Scripts\python.exe test_brick5.py       # memory/learning (synthetic logs)
-.\.venv\Scripts\python.exe test_brick6.py       # sync crypto/denylist + Android structure
-.\.venv\Scripts\python.exe test_brick7.py       # screen guard/UIA/perf/setup (mocked)
-```
+**Why a localhost server?** Internal plumbing; the aura app starts it
+hidden. Browser mode (`run_jet.bat`) is developer-only.
 
-## Safety
+**JET ignores me / listens to everyone?** Enroll your voice in
+Settings → Owner Voice. Typed/push-to-talk always work.
 
-40 whitelisted tools only; no arbitrary shell/PowerShell, no file deletion,
-no sending messages/emails; file access restricted to Home/Desktop/
-Documents/Downloads/`D:\Clips`; confirmation before lock PC, document
-edits, unsaved-window closes and force-kills; max 8 tool steps per request;
-every action logged to SQLite. Secrets live only in the gitignored `.env`.
+**Humour missing/too much?** Settings → Personality slider, or say
+"lighten up" / "be serious". Never jokes during errors.
 
-## Roadmap
+**Rate-limited?** Groq free = 100/day/model. Add free Gemini/
+OpenRouter keys to `.env`; JET rotates automatically.
 
-All seven bricks are code-complete in the repo. Remaining is live
-verification on the target hardware: Windows compile/run of the Tauri shell
-+ installer, real-room voice/humour/tab/barge-in retest, Android Studio
-build + phone test, live Supabase roundtrip, Ollama `phi4-mini` install.
-See `learning.md` section 9 for the exact checklist.
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and
+[Code of Conduct](CODE_OF_CONDUCT.md). Never include keys or personal
+data in issues/commits.
+
+## License
+
+[MIT](LICENSE) © JET contributors.
