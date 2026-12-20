@@ -47,7 +47,7 @@ pycaw==20260927
 pycparser==3.12
 pydantic==2.14.4
 pydantic_core==2.50.5
-pypdf==7.3.1
+pypdf==7.4.0
 python-docx==1.2.0
 python-dotenv==1.2.4
 python-multipart==0.0.34
