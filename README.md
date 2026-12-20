@@ -199,9 +199,16 @@ Mocked suites (also in CI): `test_v31.py`, `test_desktop_app.py`,
 
 ## FAQ / troubleshooting
 
-**Black square instead of floating aura?** Old build — quit JET from
-tray, `git pull`, relaunch. Current builds force Win32 color-key
-transparency. Still square? Check `jet_app.log` "color-key" lines.
+**Black square instead of floating aura?** Quit old JET from the tray
+(Quit JET), `git pull` in D:\JET, relaunch the JET shortcut — no
+reinstall needed. Transparency is layered: WebView2
+`DefaultBackgroundColor` alpha=0 + Win32 color-key on the window and
+all child windows, reapplied for the first 10 seconds and on every
+expand/shrink; if the color-key fails, the window is clipped to a
+circle so no square corners remain (force with `JET_AURA_CIRCLE=1`).
+Tray → "Transparency check" reapplies and logs. Still square? Send
+the `jet_app.log` lines containing `webview2-alpha`, `color-key`,
+`circle-region` and `transparency check`.
 
 **Why a localhost server?** Internal plumbing; the aura app starts it
 hidden. Browser mode (`run_jet.bat`) is developer-only.

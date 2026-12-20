@@ -402,14 +402,20 @@ def apply_color_key_transparency(window=None, hwnd=None, user32=None,
 
                 found: list[int] = []
 
-                @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p,
-                                    ctypes.c_void_p)
-                def _cb(child, _lparam):
+                def _collect(child, _lparam):
                     if child:
                         found.append(int(child))
                     return True
 
-                u.EnumChildWindows(int(hwnd), _cb, 0)
+                # EnumChildWindows already recurses into ALL descendants
+                # (WebView2 nests several HWNDs deep); key every one.
+                try:
+                    cb = ctypes.WINFUNCTYPE(
+                        ctypes.c_bool, ctypes.c_void_p,
+                        ctypes.c_void_p)(_collect)
+                except Exception:  # non-Windows test doubles take a callable
+                    cb = _collect
+                u.EnumChildWindows(int(hwnd), cb, 0)
                 for child in found:
                     try:
                         if _apply_key_to_hwnd(child, u):
@@ -423,6 +429,123 @@ def apply_color_key_transparency(window=None, hwnd=None, user32=None,
         return ok
     except Exception as exc:
         log(f"color-key transparency failed: {exc}")
+        return False
+
+
+# --------------------------------------------------------------------------
+# Layer 1: WebView2 DefaultBackgroundColor alpha=0 (pythonnet / clr)
+# --------------------------------------------------------------------------
+# pywebview's edgechromium backend is a WinForms form hosting a WebView2
+# control (pythonnet). That control has DefaultBackgroundColor; setting it
+# to Color.FromArgb(0,0,0,0) stops WebView2 painting its opaque default
+# (white/black) behind the page. Combined with the color-key layer below,
+# only the aura remains. Everything guarded: any failure just logs.
+
+def _transparent_color(color_factory=None):
+    """System.Drawing.Color with alpha 0, via clr; injectable for tests."""
+    if color_factory is not None:
+        return color_factory(0, 0, 0, 0)
+    import clr  # pythonnet, ships with pywebview on Windows
+    clr.AddReference("System.Drawing")
+    from System.Drawing import Color  # type: ignore
+    return Color.FromArgb(0, 0, 0, 0)
+
+
+def _iter_native_controls(root, max_nodes=200):
+    """Breadth-first walk of a WinForms control tree (Controls collections)."""
+    seen, queue, out = set(), [root], []
+    while queue and len(out) < max_nodes:
+        node = queue.pop(0)
+        if node is None or id(node) in seen:
+            continue
+        seen.add(id(node))
+        out.append(node)
+        controls = getattr(node, "Controls", None)
+        if controls is None:
+            continue
+        try:
+            queue.extend(list(controls))
+        except Exception:
+            try:  # .NET collection: Count + indexer
+                queue.extend(controls[i] for i in range(int(controls.Count)))
+            except Exception:
+                pass
+    return out
+
+
+def set_webview2_transparent_background(window=None, color_factory=None,
+                                        native=None) -> bool:
+    """Set DefaultBackgroundColor=transparent on every WebView2 control in
+    the native window tree. Returns True if at least one was set. Logs each
+    outcome to jet_app.log; never raises."""
+    root = native if native is not None else getattr(window, "native", None)
+    if root is None:
+        log("webview2-alpha: no native window yet, skipped")
+        return False
+    try:
+        color = _transparent_color(color_factory)
+    except Exception as exc:
+        log(f"webview2-alpha: clr/System.Drawing unavailable: {exc}")
+        return False
+    set_count = 0
+    for node in _iter_native_controls(root):
+        if hasattr(node, "DefaultBackgroundColor"):
+            try:
+                node.DefaultBackgroundColor = color
+                set_count += 1
+                log(f"webview2-alpha: DefaultBackgroundColor=alpha0 set on "
+                    f"{type(node).__name__}")
+            except Exception as exc:
+                log(f"webview2-alpha: set failed on "
+                    f"{type(node).__name__}: {exc}")
+    if not set_count:
+        log("webview2-alpha: no DefaultBackgroundColor control found yet "
+            "(WebView2 child may appear after load; will retry)")
+    return set_count > 0
+
+
+# --------------------------------------------------------------------------
+# Fallback: circular shaped window (SetWindowRgn ellipse)
+# --------------------------------------------------------------------------
+# If both alpha layers fail on some machine, at least the window itself is
+# a circle — aura only, no square corners. JET_AURA_CIRCLE=1 forces it;
+# DesktopApp also auto-applies it when the color-key reports failure.
+
+def ellipse_region_bounds(width: int, height: int) -> tuple[int, int, int, int]:
+    """CreateEllipticRgn bounds; +1 because right/bottom are exclusive."""
+    return (0, 0, max(2, int(width)) + 1, max(2, int(height)) + 1)
+
+
+def circle_fallback_enabled(env=None) -> bool:
+    env = os.environ if env is None else env
+    return str(env.get("JET_AURA_CIRCLE", "")).strip() in ("1", "true", "yes")
+
+
+def apply_circle_region(window=None, hwnd=None, user32=None,
+                        width=None, height=None) -> bool:
+    """Clip the JET window to an ellipse (aura circle). Never raises."""
+    u = _win32_user32(user32)
+    if u is None or not hasattr(u, "CreateEllipticRgn") \
+            or not hasattr(u, "SetWindowRgn"):
+        log("circle-region: not Windows / no region API, skipped")
+        return False
+    hwnd = hwnd or find_window_hwnd(window, user32=u)
+    if not hwnd:
+        log("circle-region: JET window HWND not found yet")
+        return False
+    w = width or getattr(window, "width", None) or EXPANDED_W
+    h = height or getattr(window, "height", None) or EXPANDED_H
+    try:
+        rgn = u.CreateEllipticRgn(*ellipse_region_bounds(int(w), int(h)))
+        if not rgn:
+            log("circle-region: CreateEllipticRgn returned null")
+            return False
+        # System owns the region after a successful SetWindowRgn.
+        ok = u.SetWindowRgn(int(hwnd), rgn, True)
+        log(f"circle-region applied hwnd={hwnd} size={w}x{h} ok={bool(ok)}")
+        return bool(ok)
+    except Exception as exc:
+        log(f"circle-region failed: {exc}")
         return False
 
 # --------------------------------------------------------------------------
@@ -449,6 +572,10 @@ class JetApi:
         self._app.move_by(int(dx), int(dy))
         return {"ok": True}
 
+    def transparency_check(self):
+        self._app.apply_transparency()
+        return dict(self._app.transparency_status)
+
     def quit(self):
         self._app.quit()
         return {"ok": True}
@@ -463,6 +590,7 @@ class DesktopApp:
         self.backend_adopted = False
         self.tray = None
         self.state = load_state()
+        self.transparency_status: dict = {}
         self.screen_w, self.screen_h = screen_size()
         self.api = JetApi(self)
 
@@ -490,7 +618,48 @@ class DesktopApp:
             log(f"set_mode failed: {exc}")
 
     def apply_transparency(self) -> bool:
-        return apply_color_key_transparency(window=self.window)
+        """All transparency layers, each logged to jet_app.log:
+        1) WebView2 DefaultBackgroundColor alpha=0, 2) Win32 color-key on
+        window + all descendant HWNDs, 3) ellipse region if forced via
+        JET_AURA_CIRCLE=1 or if the color-key failed (no square corners)."""
+        w, h = (MINI_W, MINI_H) if self.mini else (EXPANDED_W, EXPANDED_H)
+        alpha_ok = set_webview2_transparent_background(window=self.window)
+        key_ok = apply_color_key_transparency(window=self.window)
+        circle_ok = None
+        if circle_fallback_enabled() or not key_ok:
+            circle_ok = apply_circle_region(window=self.window,
+                                            width=w, height=h)
+        self.transparency_status = {
+            "webview2_alpha": alpha_ok, "color_key": key_ok,
+            "circle_region": circle_ok, "mode": "mini" if self.mini
+            else "expanded"}
+        log(f"transparency check: {self.transparency_status}")
+        return bool(alpha_ok or key_ok or circle_ok)
+
+    def schedule_transparency_reapply(self, delays=(0, 0.25, 0.5, 1, 2, 3,
+                                                    5, 7, 10),
+                                      sleep_fn=None, thread_factory=None):
+        """Reapply layers periodically for the first ~10s: the WebView2
+        child HWND/control appears late and can repaint opaque."""
+        sleep_fn = sleep_fn or time.sleep
+
+        def _run():
+            elapsed = 0.0
+            for delay in delays:
+                if delay > elapsed:
+                    sleep_fn(delay - elapsed)
+                    elapsed = delay
+                try:
+                    self.apply_transparency()
+                except Exception as exc:
+                    log(f"transparency reapply failed: {exc}")
+
+        factory = thread_factory or (
+            lambda target: threading.Thread(target=target, daemon=True,
+                                            name="jet-transparency"))
+        thread = factory(_run)
+        thread.start()
+        return thread
 
     def move_by(self, dx: int, dy: int) -> None:
         win = self.window
@@ -548,6 +717,8 @@ class DesktopApp:
                                  default=True),
                 pystray.MenuItem("Mini orb",
                                  lambda *_: self.set_mode(mini=True)),
+                pystray.MenuItem("Transparency check",
+                                 lambda *_: self.apply_transparency()),
                 pystray.MenuItem("Quit JET", lambda *_: self.quit()),
             )
             self.tray = pystray.Icon("JET", image, "JET", menu)
@@ -581,6 +752,7 @@ class DesktopApp:
             except Exception:
                 pass
         self.start_tray()
+        self.schedule_transparency_reapply()
         log("app window starting (frameless transparent aura)")
         try:
             # gui='edgechromium' = Edge WebView2 on Windows; pywebview picks

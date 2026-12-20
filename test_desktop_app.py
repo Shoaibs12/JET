@@ -222,6 +222,88 @@ with mock.patch.object(app, "apply_transparency", return_value=True) as at:
     check("mini bottom-right above taskbar",
           mx == 1920 - 160 - da.MARGIN and my == 1080 - 160 - da.MARGIN - 48)
 
+# 14. Bulletproof transparency layers (mocked)
+# 14a WebView2 DefaultBackgroundColor alpha=0 via native control tree
+class FakeColor:
+    def __init__(self, a, r, g, b): self.a, self.r, self.g, self.b = a, r, g, b
+class FakeWebView2:
+    def __init__(self): self.DefaultBackgroundColor = "opaque-white"
+class FakePanel:
+    def __init__(self, kids): self.Controls = kids
+wv = FakeWebView2()
+form = FakePanel([FakePanel([wv])])  # nested like WinForms>panel>WebView2
+ok = da.set_webview2_transparent_background(
+    native=form, color_factory=lambda a, r, g, b: FakeColor(a, r, g, b))
+check("webview2 alpha0 set nested", ok is True
+      and isinstance(wv.DefaultBackgroundColor, FakeColor)
+      and wv.DefaultBackgroundColor.a == 0)
+check("webview2 alpha no native honest",
+      da.set_webview2_transparent_background(native=None) is False)
+check("webview2 alpha no control honest",
+      da.set_webview2_transparent_background(
+          native=FakePanel([]),
+          color_factory=lambda *a: FakeColor(*a)) is False)
+
+# 14b Recursive descendant HWND keying (grandchildren included)
+class FakeUser32Tree(FakeUser32):
+    def EnumChildWindows(self, hwnd, cb, lparam):
+        for child in (2001, 2002, 2003):  # incl. nested WebView2 HWNDs
+            cb(child, lparam)
+        return 1
+tree = FakeUser32Tree()
+ok = da.apply_color_key_transparency(hwnd=1000, user32=tree)
+check("color-key recursive descendants", ok is True and all(
+    ("key", h, 0, 255, da.LWA_COLORKEY) in tree.calls
+    for h in (1000, 2001, 2002, 2003)))
+
+# 14c Ellipse region fallback math + apply
+check("ellipse bounds exclusive +1",
+      da.ellipse_region_bounds(160, 160) == (0, 0, 161, 161)
+      and da.ellipse_region_bounds(560, 560) == (0, 0, 561, 561))
+check("circle env toggle", da.circle_fallback_enabled({"JET_AURA_CIRCLE": "1"})
+      and not da.circle_fallback_enabled({}))
+class FakeUser32Rgn(FakeUser32):
+    def CreateEllipticRgn(self, l, t, r, b):
+        self.calls.append(("rgn", l, t, r, b)); return 999
+    def SetWindowRgn(self, hwnd, rgn, redraw):
+        self.calls.append(("setrgn", hwnd, rgn, redraw)); return 1
+rgn_u = FakeUser32Rgn()
+ok = da.apply_circle_region(hwnd=55, user32=rgn_u, width=160, height=160)
+check("circle region applied", ok is True
+      and ("rgn", 0, 0, 161, 161) in rgn_u.calls
+      and ("setrgn", 55, 999, True) in rgn_u.calls)
+
+# 14d Orchestration: status logged, circle auto when key fails, periodic
+app = da.DesktopApp(webview_module=mock.MagicMock())
+app.window = mock.MagicMock()
+with mock.patch.object(da, "set_webview2_transparent_background",
+                       return_value=True), \
+     mock.patch.object(da, "apply_color_key_transparency",
+                       return_value=False), \
+     mock.patch.object(da, "apply_circle_region",
+                       return_value=True) as circ:
+    check("apply layers + circle auto-fallback",
+          app.apply_transparency() is True and circ.called
+          and app.transparency_status["circle_region"] is True
+          and app.transparency_status["webview2_alpha"] is True)
+    check("api transparency_check", da.JetApi(app).transparency_check()
+          ["color_key"] is False)
+sleeps, applies = [], []
+class FakeThread:
+    def __init__(self, target): self.target = target
+    def start(self): self.target()
+with mock.patch.object(app, "apply_transparency",
+                       side_effect=lambda: applies.append(1) or True):
+    app.schedule_transparency_reapply(
+        delays=(0, 0.5, 2, 10), sleep_fn=sleeps.append,
+        thread_factory=lambda target: FakeThread(target))
+check("periodic reapply first 10s", len(applies) == 4
+      and abs(sum(sleeps) - 10) < 0.01)
+check("css pseudo/status killed", "body::before" in css
+      and ".status-line" in css)
+check("tray transparency check item",
+      "Transparency check" in (ROOT / "desktop_app.py").read_text())
+
 print()
 if FAIL:
     print(f"DESKTOP: FAIL ({len(FAIL)}): {FAIL}")

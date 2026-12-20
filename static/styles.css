@@ -921,3 +921,16 @@ html.jet-app .confirm-banner {
   background: #1a1508 !important;
 }
 html.jet-app .confirm-banner.hidden { display: none !important; }
+/* Bulletproof aura: NOTHING paints a near-black rectangle. Every app-mode
+   surface is exact #000 (color-keyed away) or transparent (WebView2
+   alpha=0 layer); pseudo-elements and status text are gone entirely. */
+html.jet-app body::before, html.jet-app body::after,
+html.jet-app .app-shell::before, html.jet-app .app-shell::after,
+html.jet-app .center-stage::before, html.jet-app .center-stage::after,
+html.jet-app .orb-wrap::before, html.jet-app .orb-wrap::after {
+  display: none !important; content: none !important;
+}
+html.jet-app .status-line, html.jet-app .last-reply,
+html.jet-app .brand, html.jet-app .clock-time, html.jet-app .clock-date {
+  display: none !important;
+}
